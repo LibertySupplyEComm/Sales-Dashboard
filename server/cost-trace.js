@@ -46,7 +46,8 @@ function rateOn(po, line) {
 /**
  * Cost for one invoice from its products' last paid prices.
  * Lines with no purchase found fall back to Zoho's item cost (purchase_price) when allowed.
- * countedPOs: ids of POs already counted as COGS on a sales order; lines priced from them cost $0.
+ * countedPOs: ids of POs already counted as COGS on an invoiced sales order; lines priced from one
+ * dated on or before the sale cost $0 (leftover stock).
  * @returns { cost, pos, inCogs } or null when no line could be traced (inCogs: nothing new was charged)
  */
 function tracedCost(inv, trace, { inventoryFallback = true, countedPOs = new Set() } = {}) {
@@ -66,7 +67,8 @@ function tracedCost(inv, trace, { inventoryFallback = true, countedPOs = new Set
       traced = true;
       // That PO was bought for a sales order and its whole cost is already COGS there
       // (extra units went into stock): selling the leftovers adds no cost.
-      if (!countedPOs.has(usedId)) { cost += line.qty * rate; charged = true; }
+      // Only stock bought on or before this sale can be a leftover from that PO.
+      if (!(countedPOs.has(usedId) && trace.pos[usedId].date <= inv.date)) { cost += line.qty * rate; charged = true; }
     } else if (inventoryFallback) { cost += line.qty * (line.pp || 0); if (line.pp) charged = true; }
   }
   return traced ? { cost: r2(cost), pos: [...pos], inCogs: !charged } : null;

@@ -174,3 +174,18 @@ test('stock left over from a PO bought for a sales order is not costed twice', (
   assert.strictEqual(by.mixed.cost, 10); // only the nuts, bought on a stock PO
   assert.strictEqual(by.mixed.cost_source, 'last_paid');
 });
+
+test('a PO only counts as already in COGS once its sales order is invoiced, and only for later sales', () => {
+  const s = store({
+    salesorders: { k: { ...so('SO-60', 920), id: 'k' } },
+    purchaseorders: { pK: { id: 'pK', number: 'PO-K', date: '2026-11-01', status: 'billed', reference_number: 'SO-60', so_numbers: ['SO-60'], total: 500 } },
+    costTrace: { items: { 'id:w': { checked: '2026-12-01', pos: [{ id: 'pK', number: 'PO-K', date: '2026-11-01' }] } }, pos: { pK: { number: 'PO-K', date: '2026-11-01', lines: [{ item_id: 'w', rate: 50 }] } } },
+    invoices: {
+      early: inv({ id: 'early', date: '2026-10-15', customer_id: 'x', customer_name: 'X', sales: 100, lines: [{ item_id: 'w', qty: 1, pp: 0 }] }),
+      late: inv({ id: 'late', date: '2026-12-01', customer_id: 'x', customer_name: 'X', sales: 920, lines: [{ item_id: 'w', qty: 10, pp: 0 }] }),
+    },
+  });
+  const by = Object.fromEntries(metrics.buildModel(s).invoices.map((i) => [i.id, i]));
+  assert.strictEqual(by.late.cost, 500); // SO-60 never invoiced: its PO isn't COGS anywhere yet
+  assert.strictEqual(by.early.cost, 50);
+});

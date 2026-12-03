@@ -128,8 +128,9 @@ function buildModel(store, cfg = config.metrics) {
     for (const s of sos) soSubTotal[s.number] = Math.max(soSubTotal[s.number] || 0, s.sub_total || 0);
   }
 
-  // POs tied to a sales order are COGS on that order in full, even when part went into stock.
-  const countedPOs = new Set(purchaseorders.filter((p) => p.so_numbers.length).map((p) => p.id));
+  // POs tied to a sales order that has been invoiced: their full cost is already COGS on that
+  // order, even when part of what they bought went into stock.
+  const countedPOs = new Set(purchaseorders.filter((p) => p.so_numbers.some((n) => soInvoiced[n] > 0)).map((p) => p.id));
 
   // 3. Cost + profit per invoice.
   for (const inv of included) {
