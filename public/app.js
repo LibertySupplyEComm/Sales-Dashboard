@@ -420,7 +420,8 @@ function renderProfit() {
   });
 
   const lastPaid = cov.last_paid || { count: 0, sales: 0 };
-  const totalSales = cov.po.sales + lastPaid.sales + cov.inventory.sales + cov.none.sales || 1;
+  const inCogs = cov.in_cogs || { count: 0, sales: 0 };
+  const totalSales = cov.po.sales + lastPaid.sales + inCogs.sales + cov.inventory.sales + cov.none.sales || 1;
   const row = (label, o, color, note) => `
     <div style="margin-bottom:14px">
       <div style="display:flex;justify-content:space-between;font-size:13px"><span><i class="sw" style="display:inline-block;width:10px;height:10px;border-radius:3px;background:var(${color});margin-right:6px"></i><b>${label}</b></span><span class="tabnum">${o.count} inv · ${money(o.sales)}</span></div>
@@ -429,12 +430,13 @@ function renderProfit() {
     </div>`;
   $('#coverage').innerHTML = row('Linked purchase orders', cov.po, '--series-1', 'POs whose reference # names the invoice\'s sales order')
     + row('Last paid cost (no PO)', lastPaid, '--series-3', 'each product\'s most recent PO price on or before the invoice date')
+    + row('Already in COGS (stock left over from a PO)', inCogs, '--series-6', 'last bought on a PO for another sales order, which already carries its full cost')
     + row('Zoho item cost (no PO)', cov.inventory, '--series-4', 'no past purchase found; uses the cost on the Zoho item')
     + row('No cost found', cov.none, '--series-8', 'counted as 100% margin, so check these');
 
   const q = ($('#inv-search').value || '').trim().toLowerCase();
   const invs = state.data.invoices.filter((i) => !q || [i.number, i.customer, i.rep, ...(i.po_numbers || []), ...(i.so_numbers || [])].join(' ').toLowerCase().includes(q));
-  const src = { po: '<span class="chip info">PO</span>', last_paid: '<span class="chip good" title="Last paid cost from the POs listed">Last paid</span>', inventory: '<span class="chip warn">Item cost</span>', none: '<span class="chip bad">None</span>' };
+  const src = { po: '<span class="chip info">PO</span>', last_paid: '<span class="chip good" title="Last paid cost from the POs listed">Last paid</span>', in_cogs: '<span class="chip" title="Leftover stock from the PO listed, already counted as COGS on its sales order">In COGS</span>', inventory: '<span class="chip warn">Item cost</span>', none: '<span class="chip bad">None</span>' };
   table($('#invoice-table'), 'invs', [
     { key: 'number', label: 'Invoice', cls: 'name' },
     { key: 'date', label: 'Date', render: (r) => `<span class="muted">${fmtDate(r.date)}</span>` },

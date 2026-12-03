@@ -46,24 +46,30 @@ function rateOn(po, line) {
 /**
  * Cost for one invoice from its products' last paid prices.
  * Lines with no purchase found fall back to Zoho's item cost (purchase_price) when allowed.
- * @returns { cost, pos } or null when no line could be traced
+ * countedPOs: ids of POs already counted as COGS on a sales order; lines priced from them cost $0.
+ * @returns { cost, pos, inCogs } or null when no line could be traced (inCogs: nothing new was charged)
  */
-function tracedCost(inv, trace, { inventoryFallback = true } = {}) {
+function tracedCost(inv, trace, { inventoryFallback = true, countedPOs = new Set() } = {}) {
   if (!trace || !inv.lines || !inv.lines.length) return null;
-  let cost = 0; let traced = false; const pos = new Set();
+  let cost = 0; let traced = false; let charged = false; const pos = new Set();
   for (const line of inv.lines) {
     const key = lineKey(line);
     const hist = key && trace.items[key];
-    let rate = null;
+    let rate = null; let usedId = null;
     if (hist) {
       for (const c of candidates(hist.pos, inv.date)) {
         rate = rateOn(trace.pos[c.id], line);
-        if (rate !== null) { pos.add(trace.pos[c.id].number); break; }
+        if (rate !== null) { pos.add(trace.pos[c.id].number); usedId = c.id; break; }
       }
     }
-    if (rate !== null) { traced = true; cost += line.qty * rate; } else if (inventoryFallback) cost += line.qty * (line.pp || 0);
+    if (rate !== null) {
+      traced = true;
+      // That PO was bought for a sales order and its whole cost is already COGS there
+      // (extra units went into stock): selling the leftovers adds no cost.
+      if (!countedPOs.has(usedId)) { cost += line.qty * rate; charged = true; }
+    } else if (inventoryFallback) { cost += line.qty * (line.pp || 0); if (line.pp) charged = true; }
   }
-  return traced ? { cost: r2(cost), pos: [...pos] } : null;
+  return traced ? { cost: r2(cost), pos: [...pos], inCogs: !charged } : null;
 }
 
 /** Compact a PO detail (GET /purchaseorders/:id) for the trace cache. */

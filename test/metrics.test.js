@@ -152,3 +152,25 @@ test('backlog counts confirmed sales orders only', () => {
   assert.strictEqual(d.kpi.draftCount, 1); // held invoices
   assert.strictEqual(d.kpi.draftValue, 75);
 });
+
+test('stock left over from a PO bought for a sales order is not costed twice', () => {
+  const s = store({
+    salesorders: { b: { ...so('SO-50', 1000), id: 'b' } },
+    purchaseorders: { pS: { id: 'pS', number: 'PO-S', date: '2026-11-01', status: 'billed', vendor_name: 'Stelfast', reference_number: 'SO-50', so_numbers: ['SO-50'], total: 600 } },
+    costTrace: {
+      items: { 'id:bolt': { checked: '2026-12-01', pos: [{ id: 'pS', number: 'PO-S', date: '2026-11-01' }] }, 'id:nut': { checked: '2026-12-01', pos: [{ id: 'pN', number: 'PO-N', date: '2026-11-01' }] } },
+      pos: { pS: { number: 'PO-S', date: '2026-11-01', lines: [{ item_id: 'bolt', rate: 2 }] }, pN: { number: 'PO-N', date: '2026-11-01', lines: [{ item_id: 'nut', rate: 1 }] } },
+    },
+    invoices: {
+      braen: inv({ id: 'braen', date: '2026-11-05', customer_id: 'br', customer_name: 'Braen', sales: 1000, salesorders: [{ number: 'SO-50', sub_total: 1000 }] }),
+      stock: inv({ id: 'stock', date: '2026-12-01', customer_id: 'x', customer_name: 'X', sales: 100, lines: [{ item_id: 'bolt', qty: 20, pp: 2 }] }),
+      mixed: inv({ id: 'mixed', date: '2026-12-01', customer_id: 'x', customer_name: 'X', sales: 100, lines: [{ item_id: 'bolt', qty: 5, pp: 2 }, { item_id: 'nut', qty: 10, pp: 1 }] }),
+    },
+  });
+  const by = Object.fromEntries(metrics.buildModel(s).invoices.map((i) => [i.id, i]));
+  assert.strictEqual(by.braen.cost, 600); // full PO on the order it was bought for
+  assert.strictEqual(by.stock.cost, 0);
+  assert.strictEqual(by.stock.cost_source, 'in_cogs');
+  assert.strictEqual(by.mixed.cost, 10); // only the nuts, bought on a stock PO
+  assert.strictEqual(by.mixed.cost_source, 'last_paid');
+});

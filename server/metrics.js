@@ -128,6 +128,9 @@ function buildModel(store, cfg = config.metrics) {
     for (const s of sos) soSubTotal[s.number] = Math.max(soSubTotal[s.number] || 0, s.sub_total || 0);
   }
 
+  // POs tied to a sales order are COGS on that order in full, even when part went into stock.
+  const countedPOs = new Set(purchaseorders.filter((p) => p.so_numbers.length).map((p) => p.id));
+
   // 3. Cost + profit per invoice.
   for (const inv of included) {
     let poCost = 0; const poNumbers = new Set();
@@ -137,9 +140,9 @@ function buildModel(store, cfg = config.metrics) {
       poCost += denom > 0 ? soCost[p.number] * (p.amount / denom) : 0;
       (soPOs[p.number] || []).forEach((n) => poNumbers.add(n));
     }
-    const traced = poCost > 0 ? null : tracedCost(inv, data.costTrace, { inventoryFallback: cfg.inventoryCostFallback });
+    const traced = poCost > 0 ? null : tracedCost(inv, data.costTrace, { inventoryFallback: cfg.inventoryCostFallback, countedPOs });
     if (poCost > 0) { inv.cost = r2(poCost); inv.cost_source = 'po'; }
-    else if (traced) { inv.cost = traced.cost; inv.cost_source = 'last_paid'; traced.pos.forEach((n) => poNumbers.add(n)); }
+    else if (traced) { inv.cost = traced.cost; inv.cost_source = traced.inCogs ? 'in_cogs' : 'last_paid'; traced.pos.forEach((n) => poNumbers.add(n)); }
     else if (cfg.inventoryCostFallback && inv.inventory_cost > 0) { inv.cost = inv.inventory_cost; inv.cost_source = 'inventory'; }
     else { inv.cost = 0; inv.cost_source = 'none'; }
     inv.gp = r2(inv.sales - inv.cost);
@@ -303,7 +306,7 @@ function dashboard(model, scope, period, today = todayIn()) {
 
   const customers = customerTable(scopeInvs, period, today, config.metrics.atRiskDays);
 
-  const coverage = { po: { count: 0, sales: 0 }, last_paid: { count: 0, sales: 0 }, inventory: { count: 0, sales: 0 }, none: { count: 0, sales: 0 } };
+  const coverage = { po: { count: 0, sales: 0 }, last_paid: { count: 0, sales: 0 }, in_cogs: { count: 0, sales: 0 }, inventory: { count: 0, sales: 0 }, none: { count: 0, sales: 0 } };
   for (const i of cur) { coverage[i.cost_source].count++; coverage[i.cost_source].sales = r2(coverage[i.cost_source].sales + i.sales); }
 
   const result = {
