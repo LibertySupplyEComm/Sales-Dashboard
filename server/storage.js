@@ -49,8 +49,9 @@ function netlifyBackend() {
     opts.siteID = process.env.NETLIFY_SITE_ID;
     opts.token = process.env.NETLIFY_AUTH_TOKEN;
   }
-  let store;
-  const s = () => (store = store || getStore(opts));
+  // Don't cache the store: in Lambda-style functions each request brings its own short-lived
+  // Blobs token (connectLambda), so a store created on an earlier request stops working.
+  const s = () => getStore(opts);
   return {
     kind: 'netlify',
     read: () => s().get(KEY, { type: 'json' }),

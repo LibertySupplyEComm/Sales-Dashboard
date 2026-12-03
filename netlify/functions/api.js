@@ -34,7 +34,15 @@ async function refresh(force = false) {
 }
 
 async function beforeData() {
-  if (!config.demoMode) await refresh();
+  if (config.demoMode) return;
+  try {
+    await refresh();
+  } catch (err) {
+    if (!loaded) throw err;
+    // Couldn't check for newer data: keep serving the copy we have.
+    console.error('[api] refresh failed, serving cached data:', err.message);
+    lastCheck = Date.now();
+  }
 }
 
 if (config.demoMode) {

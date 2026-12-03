@@ -128,9 +128,10 @@ function createApp({ store, syncStatus, triggerSync, beforeData, connectZoho }) 
   });
 
   // eslint-disable-next-line no-unused-vars
-  app.use((err, _req, res, _next) => {
+  app.use((err, req, res, _next) => {
     console.error('[app]', err);
-    res.status(500).json({ error: 'Something went wrong loading the data. Try again in a minute.' });
+    const detail = req.user && req.user.role === 'admin' ? ` (${String(err.message || err).slice(0, 300)})` : '';
+    res.status(500).json({ error: `Something went wrong loading the data. Try again in a minute.${detail}` });
   });
 
   return app;
