@@ -50,7 +50,11 @@ function rateOn(po, line) {
  * dated on or before the sale cost $0 (leftover stock).
  * @returns { cost, pos, inCogs } or null when no line could be traced (inCogs: nothing new was charged)
  */
-function tracedCost(inv, trace, { inventoryFallback = true, countedPOs = new Set() } = {}) {
+// Labor and services are bought for one job; there's no leftover stock to sell later.
+const LABOR_RE = /\b(labor|labour|wages?|service|services|install|installation|cycle ?counts?)\b/i;
+const isLabor = (line, vendor = '') => LABOR_RE.test(`${line.name} ${line.desc}`) || LABOR_RE.test(vendor);
+
+function tracedCost(inv, trace, { inventoryFallback = true, countedPOs = new Set(), poVendor = {} } = {}) {
   if (!trace || !inv.lines || !inv.lines.length) return null;
   let cost = 0; let traced = false; let charged = false; const pos = new Set();
   for (const line of inv.lines) {
@@ -68,7 +72,9 @@ function tracedCost(inv, trace, { inventoryFallback = true, countedPOs = new Set
       // That PO was bought for a sales order and its whole cost is already COGS there
       // (extra units went into stock): selling the leftovers adds no cost.
       // Only stock bought on or before this sale can be a leftover from that PO.
-      if (!(countedPOs.has(usedId) && trace.pos[usedId].date <= inv.date)) { cost += line.qty * rate; charged = true; }
+      const leftover = countedPOs.has(usedId) && trace.pos[usedId].date <= inv.date
+        && !isLabor(line, poVendor[usedId] || trace.pos[usedId].vendor);
+      if (!leftover) { cost += line.qty * rate; charged = true; }
     } else if (inventoryFallback) { cost += line.qty * (line.pp || 0); if (line.pp) charged = true; }
   }
   return traced ? { cost: r2(cost), pos: [...pos], inCogs: !charged } : null;
@@ -79,8 +85,9 @@ function compactPO(p) {
   return {
     number: p.purchaseorder_number,
     date: p.date,
+    vendor: (p.vendor_name || '').trim(),
     lines: (p.line_items || []).map((l) => ({ item_id: l.item_id ? String(l.item_id) : '', desc: [l.name, l.description].filter(Boolean).join(' '), rate: num(l.bcy_rate ?? l.rate) })),
   };
 }
 
-module.exports = { lineKey, poQuery, candidates, rateOn, tracedCost, compactPO, norm };
+module.exports = { isLabor, lineKey, poQuery, candidates, rateOn, tracedCost, compactPO, norm };

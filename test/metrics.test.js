@@ -189,3 +189,28 @@ test('a PO only counts as already in COGS once its sales order is invoiced, and 
   assert.strictEqual(by.late.cost, 500); // SO-60 never invoiced: its PO isn't COGS anywhere yet
   assert.strictEqual(by.early.cost, 50);
 });
+
+test("a PO whose reference is the customer's PO # costs that invoice; labor never counts as leftover stock", () => {
+  const s = store({
+    salesorders: { a: { ...so('SO-347', 5000), id: 'a' }, b: { ...so('SO-623', 9000), id: 'b' } },
+    purchaseorders: {
+      pL: { id: 'pL', number: 'PO-472', date: '2026-08-25', status: 'billed', vendor_name: 'LABOR/WAGES', reference_number: 'SO-347', so_numbers: ['SO-347'], total: 3000 },
+      pC: { id: 'pC', number: 'PO-792', date: '2026-11-03', status: 'billed', vendor_name: 'ONLINE PURCHASES', reference_number: '4602073512', so_numbers: [], total: 1500 },
+    },
+    costTrace: { items: { 'id:cc': { checked: '2026-12-01', pos: [{ id: 'pL', number: 'PO-472', date: '2026-08-25' }] } }, pos: { pL: { number: 'PO-472', date: '2026-08-25', lines: [{ item_id: 'cc', rate: 3000 }] } } },
+    invoices: {
+      first: inv({ id: 'first', date: '2026-08-30', customer_id: 'v', customer_name: 'V', sales: 5000, salesorders: [{ number: 'SO-347', sub_total: 5000 }] }),
+      job: inv({ id: 'job', date: '2026-11-02', customer_id: 'v', customer_name: 'V', sales: 9000, customer_po: '4602073512', salesorders: [{ number: 'SO-623', sub_total: 9000 }],
+        lines: [{ item_id: 'cc', name: 'Inventory Count Reconciliation', desc: 'Service - Inventory Count', qty: 1, pp: 4000 }] }),
+      other: inv({ id: 'other', date: '2026-11-05', customer_id: 'v', customer_name: 'V', sales: 4000, lines: [{ item_id: 'cc', name: 'Count', desc: '', qty: 1, pp: 0 }] }),
+    },
+  });
+  const m = metrics.buildModel(s);
+  const by = Object.fromEntries(m.invoices.map((i) => [i.id, i]));
+  assert.strictEqual(by.job.cost, 1500);
+  assert.strictEqual(by.job.cost_source, 'po');
+  assert.deepStrictEqual(by.job.po_numbers, ['PO-792']);
+  assert.strictEqual(by.other.cost, 3000); // labor PO: charged at its rate, not treated as leftover stock
+  assert.strictEqual(by.other.cost_source, 'last_paid');
+  assert.strictEqual(m.unlinkedPOs.length, 0);
+});

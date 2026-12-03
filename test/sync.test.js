@@ -80,7 +80,7 @@ test('invoices no PO covers get their products\' purchase history, only re-check
     },
   };
   const st = new Store();
-  st.data.invoices = { x: { id: 'x', date: '2026-12-01', status: 'sent', salesorders: [], lines: [{ item_id: 'i1', name: 'Widget', desc: '', qty: 3, pp: 0 }] } };
+  st.data.invoices = { x: { id: 'x', date: '2026-12-01', status: 'sent', salesorders: [], customer_po: '', lines: [{ item_id: 'i1', name: 'Widget', desc: '', qty: 3, pp: 0 }] } };
   const syncer = new Syncer(zoho, st);
   assert.strictEqual(await syncer.traceCosts(), 0);
   assert.deepStrictEqual(calls.map((c) => c[0]), ['/purchaseorders', '/purchaseorders/p9']);

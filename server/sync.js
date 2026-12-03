@@ -26,6 +26,14 @@ function addMonths(isoDate, months) {
 
 // ---------------------------------------------------------------- normalisers
 
+/** The customer's PO # on an invoice (the "Purchase Order" custom field). */
+function customerPO(d) {
+  const hash = d.custom_field_hash || {};
+  if (hash.cf_purchase_order) return String(hash.cf_purchase_order).trim();
+  const f = (d.custom_fields || []).find((c) => /purchase order/i.test(c.label || ''));
+  return f && f.value ? String(f.value).trim() : '';
+}
+
 /** Invoice detail (GET /invoices/:id) -> compact record. */
 function normalizeInvoice(d) {
   const total = num(d.bcy_total ?? d.total);
@@ -50,7 +58,7 @@ function normalizeInvoice(d) {
     const unitCost = num(li.purchase_price);
     inventoryCost += qty * unitCost;
     lines.push({
-      item_id: li.item_id ? String(li.item_id) : '', name: li.name || '', desc: li.description || '',
+      item_id: li.item_id ? String(li.item_id) : '', name: li.name || '', desc: li.description || '', type: li.item_type || '',
       qty, rate: num(li.bcy_rate ?? li.rate), pp: unitCost,
     });
   }
@@ -75,6 +83,7 @@ function normalizeInvoice(d) {
     salesorders,
     inventory_cost: r2(inventoryCost),
     lines,
+    customer_po: customerPO(d),
     modified: d.last_modified_time || '',
   };
 }
@@ -213,8 +222,8 @@ class Syncer {
     const out = () => Date.now() > this.deadline;
     let left = 0;
 
-    // 1. Line items for invoices cached before lines were stored.
-    const missing = invs.filter((i) => !i.lines);
+    // 1. Line items and customer PO # for invoices cached before those were stored.
+    const missing = invs.filter((i) => !i.lines || i.customer_po === undefined);
     for (const [k, inv] of missing.entries()) {
       if (out()) { left += missing.length - k; break; }
       this.set('Reading invoice lines for cost lookup', { done: k, total: missing.length });

@@ -86,6 +86,8 @@ function resolvePeriod(key, today = todayIn(), customStart, customEnd) {
 }
 
 const inRange = (d, s, e) => d >= s && d <= e;
+/** A customer PO # / reference token, comparable across documents ('' if too short to trust). */
+const poToken = (v) => { const t = String(v || '').trim().toUpperCase(); return t.length >= 4 && /\d/.test(t) ? t : ''; };
 
 // ---------------------------------------------------------------- model
 
@@ -117,6 +119,28 @@ function buildModel(store, cfg = config.metrics) {
     });
   }
 
+  // 1b. POs with no SO # whose reference is the customer's PO # on an invoice: cost of those invoices.
+  const custPOCost = {}; const custPONums = {};
+  const byCustPO = {};
+  for (const inv of included) {
+    for (const ref of [inv.customer_po, inv.reference_number]) {
+      const key = poToken(ref);
+      if (key && !/^SO-\d+$/i.test(key)) (byCustPO[key] = byCustPO[key] || new Set()).add(inv);
+    }
+  }
+  for (let k = unlinkedPOs.length - 1; k >= 0; k--) {
+    const po = unlinkedPOs[k];
+    const hits = new Set();
+    for (const t of String(po.reference_number || '').split(/[\s,/;#]+/)) for (const inv of byCustPO[poToken(t)] || []) hits.add(inv);
+    if (!hits.size) continue;
+    const invs = [...hits]; const sum = invs.reduce((a, i) => a + i.sales, 0);
+    for (const inv of invs) {
+      custPOCost[inv.id] = (custPOCost[inv.id] || 0) + po.total * (sum > 0 ? inv.sales / sum : 1 / invs.length);
+      (custPONums[inv.id] = custPONums[inv.id] || []).push(po.number);
+    }
+    unlinkedPOs.splice(k, 1);
+  }
+
   // 2. Work out how much of each SO each invoice represents.
   const soInvoiced = {}; const soSubTotal = {};
   for (const inv of included) {
@@ -130,6 +154,7 @@ function buildModel(store, cfg = config.metrics) {
 
   // POs tied to a sales order that has been invoiced: their full cost is already COGS on that
   // order, even when part of what they bought went into stock.
+  const poVendor = Object.fromEntries(purchaseorders.map((p) => [p.id, p.vendor_name]));
   const countedPOs = new Set(purchaseorders.filter((p) => p.so_numbers.some((n) => soInvoiced[n] > 0)).map((p) => p.id));
 
   // 3. Cost + profit per invoice.
@@ -141,7 +166,8 @@ function buildModel(store, cfg = config.metrics) {
       poCost += denom > 0 ? soCost[p.number] * (p.amount / denom) : 0;
       (soPOs[p.number] || []).forEach((n) => poNumbers.add(n));
     }
-    const traced = poCost > 0 ? null : tracedCost(inv, data.costTrace, { inventoryFallback: cfg.inventoryCostFallback, countedPOs });
+    if (custPOCost[inv.id]) { poCost += custPOCost[inv.id]; custPONums[inv.id].forEach((n) => poNumbers.add(n)); }
+    const traced = poCost > 0 ? null : tracedCost(inv, data.costTrace, { inventoryFallback: cfg.inventoryCostFallback, countedPOs, poVendor });
     if (poCost > 0) { inv.cost = r2(poCost); inv.cost_source = 'po'; }
     else if (traced) { inv.cost = traced.cost; inv.cost_source = traced.inCogs ? 'in_cogs' : 'last_paid'; traced.pos.forEach((n) => poNumbers.add(n)); }
     else if (cfg.inventoryCostFallback && inv.inventory_cost > 0) { inv.cost = inv.inventory_cost; inv.cost_source = 'inventory'; }
