@@ -251,6 +251,20 @@ function monthlyTrend(model, scopeInvs, endIso, isCompany, months = 12) {
   return out;
 }
 
+/** Last `quarters` calendar quarters up to the one containing endIso (for growth by quarter). */
+function quarterlyTrend(model, scopeInvs, endIso, isCompany, quarters = 8) {
+  const out = [];
+  const qStart = (iso) => `${iso.slice(0, 4)}-${String(Math.floor((Number(iso.slice(5, 7)) - 1) / 3) * 3 + 1).padStart(2, '0')}-01`;
+  let q = addMonths(qStart(endIso), -3 * (quarters - 1));
+  for (let i = 0; i < quarters; i++, q = addMonths(q, 3)) {
+    const e = monthEnd(addMonths(q, 2));
+    const s = summarize(scopeInvs.filter((x) => inRange(x.date, q, e)));
+    const ship = shippingFor(model, q, e, s.sales, isCompany);
+    out.push({ month: q, label: `Q${Math.floor((Number(q.slice(5, 7)) - 1) / 3) + 1} ${q.slice(2, 4)}`, sales: s.sales, gp: s.gp, cost: s.cost, margin: s.margin, shipping: ship.allocated });
+  }
+  return out;
+}
+
 function invoiceRow(i) {
   return {
     id: i.id, number: i.number, date: i.date, status: i.status, customer_id: i.customer_id, customer: i.customer_name,
@@ -313,6 +327,7 @@ function dashboard(model, scope, period, today = todayIn()) {
     },
     prev: { ...kpiPrev, shipping: shipPrev.allocated, netAfterShipping: r2(kpiPrev.gp - shipPrev.allocated) },
     trend: monthlyTrend(model, scopeInvs, period.end, isCompany),
+    trendQuarterly: quarterlyTrend(model, scopeInvs, period.end, isCompany),
     customers,
     invoices: cur.slice().sort((a, b) => (a.date < b.date ? 1 : -1)).map(invoiceRow),
     openOrders: openSOs.slice(0, 200),

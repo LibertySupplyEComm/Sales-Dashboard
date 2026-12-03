@@ -64,7 +64,8 @@
         <div class="grid cols-2">
           <div class="card">
             <div class="card-head">
-              <h2>Sales &amp; gross profit</h2><span class="hint">last 12 months, excl. tax</span>
+              <h2>Sales &amp; gross profit</h2><span class="hint" id="trend-hint">last 12 months, excl. tax</span>
+              <div class="segmented small" id="trend-view" role="tablist" aria-label="Chart view"><button type="button" data-view="month" class="active">Monthly</button><button type="button" data-view="quarter">Quarterly</button></div>
               <div class="right legend"><span><i class="sw" style="background:var(--series-1)"></i>Sales</span><span><i class="sw" style="background:var(--series-3)"></i>Gross profit</span></div>
             </div>
             <div class="chart-box"><canvas id="chart-trend"></canvas></div>
@@ -139,15 +140,9 @@
       <!-- ===================== SHIPPING ===================== -->
       <section class="section" data-section="shipping">
         <div class="kpis" id="shipping-kpis"></div>
-        <div class="grid cols-2">
-          <div class="card">
-            <div class="card-head"><h2 id="ship-chart-title">Shipping &amp; postage by month</h2></div>
-            <div class="chart-box short"><canvas id="chart-shipping"></canvas></div>
-          </div>
-          <div class="card">
-            <div class="card-head"><h2>How it's calculated</h2></div>
-            <div class="explain" id="ship-explain"></div>
-          </div>
+        <div class="card">
+          <div class="card-head"><h2 id="ship-chart-title">Shipping &amp; postage by month</h2></div>
+          <div class="chart-box short"><canvas id="chart-shipping"></canvas></div>
         </div>
         <div class="card" id="ship-expenses-card">
           <div class="card-head"><h2>Shipping &amp; postage expenses</h2><span class="hint">from Zoho Books expenses</span></div>

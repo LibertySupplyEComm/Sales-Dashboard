@@ -283,7 +283,7 @@ function renderOverview() {
   $('#overview-kpis').innerHTML = [
     tile({ hero: true, label: 'Total sales (excl. tax)', value: money(kpi.sales), meta: `${delta(kpi.sales, prev.sales)} <span>${cmp} (${money(prev.sales)})</span>`, accent: '--series-1', iconName: 'dollar' }),
     tile({ label: 'Gross profit & margin', value: `${money(kpi.gp)} <span class="sub">${pct(kpi.margin)}</span>`, meta: `${delta(kpi.gp, prev.gp)} <span>GP</span> ${delta(kpi.margin, prev.margin, { isPct: true })} <span>margin</span>`, accent: '--series-3', iconName: 'profit', title: 'Sales minus cost (linked POs, or each product\'s last paid cost)' }),
-    tile({ label: scope.isCompany ? 'Shipping & postage' : 'Shipping allocation', value: money(kpi.shipping), meta: scope.isCompany ? `${pct(kpi.sales ? (kpi.shipping / kpi.sales) * 100 : null)} of sales` : `${pct(kpi.shippingShare * 100)} of company ${money(kpi.shippingCompany)}`, accent: '--series-2', iconName: 'shipping' }),
+    tile({ label: scope.isCompany ? 'Shipping & postage' : 'Your shipping', value: money(kpi.shipping), meta: `${pct(kpi.sales ? (kpi.shipping / kpi.sales) * 100 : null)} of sales`, accent: '--series-2', iconName: 'shipping' }),
     tile({ label: 'Profit after shipping', value: money(kpi.netAfterShipping), meta: `${delta(kpi.netAfterShipping, prev.netAfterShipping)} <span>GP − shipping</span>`, accent: '--series-7', iconName: 'profit' }),
     tile({ label: 'Invoices', value: kpi.invoices.toLocaleString(), meta: `${delta(kpi.invoices, prev.invoices)} <span>avg ${money(kpi.avgInvoice)}</span>`, accent: '--series-5', iconName: 'receipt' }),
     tile({ label: 'Active accounts', value: kpi.customers.toLocaleString(), meta: `of ${kpi.accounts} total · ${kpi.atRiskCount} at risk`, accent: '--series-3', iconName: 'accounts' }),
@@ -293,7 +293,13 @@ function renderOverview() {
   ].join('');
 
   // Trend
-  const t = state.data.trend;
+  const quarterly = state.trendView === 'quarter';
+  const t = quarterly ? state.data.trendQuarterly : state.data.trend;
+  $('#trend-hint').textContent = quarterly ? 'last 8 quarters, excl. tax' : 'last 12 months, excl. tax';
+  document.querySelectorAll('#trend-view button').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.view === (quarterly ? 'quarter' : 'month'));
+    btn.onclick = () => { state.trendView = btn.dataset.view; renderOverview(); };
+  });
   makeChart('chart-trend', {
     type: 'bar',
     data: {
@@ -463,13 +469,13 @@ function renderShipping() {
   $('#shipping-kpis').innerHTML = [
     scope.isCompany
       ? tile({ label: 'Total shipping & postage', value: money(kpi.shippingCompany), meta: `${delta(kpi.shipping, prev.shipping, { invert: true })} <span>vs ${state.data.period.compareLabel}</span>`, accent: '--series-2', iconName: 'shipping' })
-      : tile({ label: 'Your shipping allocation', value: money(kpi.shipping), meta: `${pct(kpi.shippingShare * 100)} share of company shipping`, accent: '--series-2', iconName: 'shipping' }),
-    tile({ label: 'Shipping as % of sales', value: pct(kpi.sales ? (kpi.shipping / kpi.sales) * 100 : null), meta: 'lower is better', accent: '--series-4', iconName: 'pie' }),
+      : tile({ label: 'Your shipping', value: money(kpi.shipping), meta: `${delta(kpi.shipping, prev.shipping, { invert: true })} <span>vs ${state.data.period.compareLabel}</span>`, accent: '--series-2', iconName: 'shipping' }),
+    tile({ label: 'Shipping as % of sales', value: pct(kpi.sales ? (kpi.shipping / kpi.sales) * 100 : null), meta: '', accent: '--series-4', iconName: 'pie' }),
     tile({ label: 'Shipping billed to customers', value: money(kpi.shippingBilled), meta: 'shipping charges on invoices', accent: '--series-3', iconName: 'receipt' }),
     tile({ label: 'Profit after shipping', value: money(kpi.netAfterShipping), meta: delta(kpi.netAfterShipping, prev.netAfterShipping), accent: '--series-7', iconName: 'profit' }),
   ].join('');
 
-  $('#ship-chart-title').textContent = scope.isCompany ? 'Shipping & postage by month' : 'Your shipping allocation by month';
+  $('#ship-chart-title').textContent = scope.isCompany ? 'Shipping & postage by month' : 'Your shipping by month';
   makeChart('chart-shipping', {
     type: 'bar',
     data: { labels: trend.map((x) => x.label), datasets: [{ label: scope.isCompany ? 'Shipping & postage' : 'Allocated shipping', data: trend.map((x) => x.shipping), ...barStyle(css('--series-2')) }] },
@@ -478,14 +484,6 @@ function renderShipping() {
       plugins: { tooltip: { callbacks: { label: (c) => ` ${c.dataset.label}: ${money(c.raw)} (${pct(trend[c.dataIndex].sales ? (c.raw / trend[c.dataIndex].sales) * 100 : null)} of sales)` } } },
     },
   });
-
-  $('#ship-explain').innerHTML = scope.isCompany
-    ? `<p><b>Company total</b> is the sum of expenses booked to the <b>Shipping &amp; postage</b> account(s) in Zoho Books for the period.</p>
-       <p>Each rep's <b>shipping allocation</b> is the company total × their share of company sales in the same period. Example this period: a rep with 40% of sales carries 40% of ${money(kpi.shippingCompany)} = ${money(kpi.shippingCompany * 0.4)}.</p>
-       <p>Because shipping expenses in Zoho aren't tied to individual orders, sales share is the fairest split. <b>Profit after shipping</b> = gross profit − shipping.</p>`
-    : `<p>Company shipping &amp; postage this period was <b>${money(kpi.shippingCompany)}</b>.</p>
-       <p>Your sales were <b>${pct(kpi.shippingShare * 100)}</b> of company sales, so your allocation is <b>${money(kpi.shippingCompany)} × ${pct(kpi.shippingShare * 100)} = ${money(kpi.shipping)}</b>.</p>
-       <p>Your <b>profit after shipping</b> is gross profit ${money(kpi.gp)} − ${money(kpi.shipping)} = <b>${money(kpi.netAfterShipping)}</b>.</p>`;
 
   $('#ship-expenses-card').hidden = !scope.isCompany;
   if (scope.isCompany) {
