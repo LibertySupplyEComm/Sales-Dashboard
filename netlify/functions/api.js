@@ -5,9 +5,10 @@
  * function (scheduled-sync.mjs) starts that sync each morning; admins can also start it
  * with the sync pill.
  */
-process.env.SERVERLESS = 'true';
-process.env.STORAGE = process.env.STORAGE || 'netlify';
-process.env.DATA_DIR = process.env.DATA_DIR || '/tmp/sales-dashboard';
+require('../../server/hosted-env');
+// connectLambda() can't do strong-consistency reads; the data changes once a day, so a read
+// that lags by up to a minute is fine here.
+process.env.BLOBS_CONSISTENCY = process.env.BLOBS_CONSISTENCY || 'eventual';
 
 const serverless = require('serverless-http');
 const config = require('../../server/config');

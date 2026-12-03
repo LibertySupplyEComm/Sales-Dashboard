@@ -1,6 +1,9 @@
 'use strict';
 const path = require('path');
-require('dotenv').config({ path: path.join(__dirname, '..', '.env'), quiet: true });
+// __dirname is missing when bundled into an ES module (Netlify's newer functions), where
+// there's no .env file anyway.
+const ROOT = typeof __dirname === 'string' ? path.join(__dirname, '..') : process.cwd();
+require('dotenv').config({ path: path.join(ROOT, '.env'), quiet: true });
 
 const bool = (v, d = false) => (v === undefined || v === '' ? d : /^(1|true|yes|on)$/i.test(v));
 const list = (v, d) => (v ? v.split(',').map((s) => s.trim()).filter(Boolean) : d);
@@ -11,7 +14,7 @@ const hasZohoCreds = !!(process.env.ZOHO_CLIENT_ID && process.env.ZOHO_CLIENT_SE
 // Same default the GitHub workflow uses, so both sides agree on "today".
 const config = {
   port: Number(process.env.PORT || 3000),
-  dataDir: process.env.DATA_DIR || path.join(__dirname, '..', 'data'),
+  dataDir: process.env.DATA_DIR || path.join(ROOT, 'data'),
   sessionSecret: process.env.SESSION_SECRET || '',
   sessionHours: Number(process.env.SESSION_HOURS || 12),
   secureCookies: bool(process.env.SECURE_COOKIES, serverless), // hosted site is always HTTPS

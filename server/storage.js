@@ -42,7 +42,9 @@ function netlifyBackend() {
   const { getStore } = require('@netlify/blobs');
   // On Netlify (functions and builds) the site is detected automatically; anywhere else
   // pass NETLIFY_SITE_ID + NETLIFY_AUTH_TOKEN.
-  const opts = { name: 'sales-dashboard', consistency: 'strong' };
+  // Strong (always-fresh) reads need the newer function format; Lambda-style functions
+  // (the API) set BLOBS_CONSISTENCY=eventual, where reads can lag up to ~60 seconds.
+  const opts = { name: 'sales-dashboard', consistency: process.env.BLOBS_CONSISTENCY || 'strong' };
   if (process.env.NETLIFY_SITE_ID && process.env.NETLIFY_AUTH_TOKEN) {
     opts.siteID = process.env.NETLIFY_SITE_ID;
     opts.token = process.env.NETLIFY_AUTH_TOKEN;
