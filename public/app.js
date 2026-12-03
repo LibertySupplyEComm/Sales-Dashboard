@@ -214,7 +214,7 @@ function renderSync(sync) {
   else { text = `Zoho data as of ${when(sync.lastSync)}`; if (stale) cls = 'error'; }
   pill.className = `sync-pill ${cls}`;
   $('#sync-text').textContent = text;
-  pill.title = sync.lastError || (stale ? 'The morning update hasn\'t run. Check the latest deploy log in Netlify.' : 'Updates from Zoho every morning at 6 AM');
+  pill.title = sync.lastError || (stale ? 'The morning update hasn\'t run. Check the zoho-sync-background function log in Netlify.' : 'Updates from Zoho every morning at 6 AM');
   const canClick = state.me.user.role === 'admin' && sync.canTrigger && sync.state !== 'syncing';
   pill.style.cursor = canClick ? 'pointer' : '';
   pill.onclick = null;
@@ -231,13 +231,35 @@ function renderBanners() {
   const d = state.data; const b = [];
   if (state.me.demo) b.push('<div class="banner">You are viewing <b>generated demo data</b>. Add your Zoho Books credentials to <code>.env</code> to see live numbers.</div>');
   const sync = d.sync || {};
-  if (!state.me.demo && !d.lastSync) {
-    if (sync.connected === false) b.push('<div class="banner warn">Zoho Books isn\'t connected yet. Once the Zoho keys are added in Netlify, the first load starts within the hour.</div>');
-    else if (sync.state !== 'error') b.push('<div class="banner warn">The first load from Zoho Books is running. It takes a few minutes; this page refreshes by itself when the data arrives.</div>');
+  const isAdmin = state.me.user.role === 'admin';
+  const tokenProblem = sync.state === 'error' && /grant code|token|not connected/i.test(sync.lastError || '');
+  if (!state.me.demo && isAdmin && (sync.connected === false || tokenProblem)) {
+    b.push(sync.keysSet === false
+      ? '<div class="banner warn">Zoho Books isn\'t connected yet. Add <code>ZOHO_CLIENT_ID</code> and <code>ZOHO_CLIENT_SECRET</code> in Netlify (Site configuration → Environment variables), then redeploy.</div>'
+      : `<div class="banner warn connect"><b>Connect Zoho Books.</b> In the Zoho API console, open your Self Client → <b>Generate Code</b>, paste this scope, pick 10 minutes, and paste the code here:
+          <div class="scope"><code>ZohoBooks.invoices.READ,ZohoBooks.salesorders.READ,ZohoBooks.purchaseorders.READ,ZohoBooks.expenses.READ</code></div>
+          <form id="zoho-connect"><input name="code" placeholder="1000.xxxx…" autocomplete="off" required><button type="submit">Connect</button><span class="msg"></span></form></div>`);
+  } else if (!state.me.demo && !d.lastSync && sync.state !== 'error') {
+    b.push(sync.connected === false
+      ? '<div class="banner warn">Zoho Books isn\'t connected yet. An admin can connect it from this page.</div>'
+      : '<div class="banner warn">The first load from Zoho Books is running. It takes a few minutes; this page refreshes by itself when the data arrives.</div>');
   }
   if (!state.me.demo && d.lastSync && sync.partial) b.push(`<div class="banner">Still loading older history from Zoho (${sync.partial.remaining} invoices to go). Recent months are complete; the rest fills in over the next hour or two.</div>`);
   if (sync.state === 'error') b.push(`<div class="banner warn">The last Zoho update failed: ${esc(d.sync.lastError)}. Showing the most recent data we have.</div>`);
   $('#banners').innerHTML = b.join('');
+  const form = $('#zoho-connect');
+  if (form) {
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      const msg = form.querySelector('.msg');
+      msg.textContent = 'Connecting…';
+      try {
+        renderSync(await api('/api/zoho/connect', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: form.code.value }) }));
+        msg.textContent = 'Connected. Loading your Zoho data now; this page fills in by itself.';
+        form.querySelector('button').disabled = true;
+      } catch (err) { msg.textContent = err.message; }
+    };
+  }
 }
 
 function renderSection() {

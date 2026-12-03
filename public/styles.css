@@ -110,6 +110,13 @@ select:focus, input:focus { border-color: var(--series-1); box-shadow: 0 0 0 3px
 
 .banner { background: rgba(152, 135, 239, 0.12); border: 1px solid rgba(152, 135, 239, 0.35); color: var(--text-primary); padding: 10px 14px; border-radius: 12px; margin-bottom: 16px; font-size: 13px; }
 .banner.warn { background: rgba(251, 179, 21, 0.10); border-color: rgba(251, 179, 21, 0.35); }
+.banner.connect .scope { margin: 8px 0; overflow-x: auto; }
+.banner.connect .scope code { user-select: all; font-size: 12px; }
+.banner.connect form { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.banner.connect input { flex: 1 1 260px; background: var(--surface-2, #0f141d); color: var(--text-primary); border: 1px solid rgba(255,255,255,0.15); border-radius: 8px; padding: 8px 10px; font: inherit; }
+.banner.connect button { background: var(--accent, #9887ef); color: #0b0f16; border: 0; border-radius: 8px; padding: 8px 14px; font-weight: 600; cursor: pointer; }
+.banner.connect button:disabled { opacity: 0.5; cursor: default; }
+.banner.connect .msg { color: var(--text-secondary, #a9b4c4); font-size: 12px; }
 
 /* ---------------------------------------------------------- KPI tiles */
 .kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-bottom: 18px; }

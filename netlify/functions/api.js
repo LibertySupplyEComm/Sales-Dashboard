@@ -1,9 +1,9 @@
 'use strict';
 /**
  * Netlify Function serving every /api/* route. Data is read from Netlify Blobs, where the
- * site's build writes it (scripts/sync-once.js --build). The hourly scheduled function
- * (scheduled-sync.mjs) starts that build each morning; admins can also start it with the
- * sync pill.
+ * background sync function (zoho-sync-background.js) writes it. The hourly scheduled
+ * function (scheduled-sync.mjs) starts that sync each morning; admins can also start it
+ * with the sync pill.
  */
 process.env.SERVERLESS = 'true';
 process.env.STORAGE = process.env.STORAGE || 'netlify';
@@ -14,12 +14,14 @@ const config = require('../../server/config');
 const auth = require('../../server/auth');
 const { Store } = require('../../server/sync');
 const { createApp } = require('../../server/app');
-const { triggerBuild } = require('../../server/sync-trigger');
+const { startSync } = require('../../server/sync-trigger');
+const { exchangeGrantCode, AUTH_KEY } = require('../../server/zoho-auth');
 
 const store = new Store();
 let loaded = false;
 let lastCheck = 0;
 let syncState = {};
+let zohoLinked = false;
 
 async function refresh(force = false) {
   if (!loaded) { await store.load(); loaded = true; }
@@ -27,6 +29,7 @@ async function refresh(force = false) {
   else return;
   lastCheck = Date.now();
   syncState = (await store.backend.readKey('sync-state')) || {};
+  zohoLinked = !!process.env.ZOHO_REFRESH_TOKEN || !!((await store.backend.readKey(AUTH_KEY)) || {}).refresh_token;
 }
 
 async function beforeData() {
@@ -42,12 +45,11 @@ if (config.demoMode) {
   }
 }
 
-const hook = process.env.SYNC_BUILD_HOOK;
 
 function syncStatus() {
   if (config.demoMode) return { state: 'demo', lastSync: store.data.lastSync };
   const triggered = Date.parse(syncState.triggeredAt) || 0;
-  const running = triggered > (Date.parse(syncState.finishedAt) || 0) && Date.now() - triggered < 30 * 60 * 1000;
+  const running = triggered > (Date.parse(syncState.finishedAt) || 0) && Date.now() - triggered < 20 * 60 * 1000;
   const lastError = syncState.lastError || store.data.lastError;
   let state = 'waiting';
   if (running) state = 'syncing';
@@ -59,23 +61,41 @@ function syncStatus() {
     lastSync: store.data.lastSync,
     lastError: lastError ? lastError.message : null,
     partial: store.data.partial || null,
-    connected: !!process.env.ZOHO_CLIENT_ID,
-    canTrigger: !!hook,
+    keysSet: !!(process.env.ZOHO_CLIENT_ID && process.env.ZOHO_CLIENT_SECRET),
+    connected: zohoLinked,
+    canTrigger: zohoLinked,
   };
 }
 
-const triggerSync = hook ? () => ({
+let siteUrl = process.env.URL || process.env.SITE_URL;
+
+const triggerSync = config.demoMode ? null : () => ({
   hosted: (async () => {
     await refresh(true);
+    if (!zohoLinked) return; // nothing to sync until Zoho is connected
     if (syncStatus().state === 'syncing') return; // one at a time
-    await triggerBuild(hook, (st) => store.backend.writeKey('sync-state', st), syncState, 'Sync now (dashboard)');
+    await startSync(siteUrl, (st) => store.backend.writeKey('sync-state', { ...st, chain: 0 }), syncState, 'sync now (dashboard)');
     syncState = (await store.backend.readKey('sync-state')) || {};
   })(),
-}) : null;
+});
 
-const handle = serverless(createApp({ store, syncStatus, triggerSync, beforeData }));
+// Admin pastes a one-time Zoho grant code into the dashboard; we swap it for a refresh
+// token kept in the site's private storage, then start the first sync.
+async function connectZoho(code) {
+  if (!process.env.ZOHO_CLIENT_ID || !process.env.ZOHO_CLIENT_SECRET) {
+    throw new Error('Zoho keys missing: add ZOHO_CLIENT_ID and ZOHO_CLIENT_SECRET in Netlify first');
+  }
+  const refreshToken = await exchangeGrantCode(code, config.zoho);
+  await store.backend.writeKey(AUTH_KEY, { refresh_token: refreshToken, connected_at: new Date().toISOString(), via: 'dashboard' });
+  zohoLinked = true;
+  if (syncState.lastError) syncState = { ...syncState, lastError: null, finishedAt: syncState.finishedAt };
+  await triggerSync().hosted;
+}
+
+const handle = serverless(createApp({ store, syncStatus, triggerSync, beforeData, connectZoho: config.demoMode ? null : connectZoho }));
 
 exports.handler = async (event, context) => {
+  if (!siteUrl && event.headers && event.headers.host) siteUrl = `https://${event.headers.host}`;
   if (config.storage === 'netlify' && !config.demoMode) require('@netlify/blobs').connectLambda(event);
   return handle(event, context);
 };

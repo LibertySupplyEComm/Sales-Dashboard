@@ -14,8 +14,9 @@ const metrics = require('./metrics');
  * @param syncStatus   () => status object for the UI
  * @param triggerSync  optional () => void | { hosted: Promise }, lets admins start a sync
  * @param beforeData   optional async () => void, run before reading data (serverless refresh)
+ * @param connectZoho  optional async (grantCode) => void, lets admins connect Zoho from the dashboard
  */
-function createApp({ store, syncStatus, triggerSync, beforeData }) {
+function createApp({ store, syncStatus, triggerSync, beforeData, connectZoho }) {
   const app = express();
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
@@ -92,6 +93,19 @@ function createApp({ store, syncStatus, triggerSync, beforeData }) {
   }));
 
   app.get('/api/sync', auth.requireUser, withData((_req, res) => res.json(syncStatus())));
+
+  app.post('/api/zoho/connect', auth.requireAdmin, async (req, res, next) => {
+    try {
+      if (!connectZoho) return res.status(400).json({ error: 'Not available here' });
+      const code = String((req.body && req.body.code) || '').trim();
+      if (!/^[\w.-]{20,200}$/.test(code)) return res.status(400).json({ error: 'That doesn\'t look like a Zoho code. Copy the whole code from the Generate Code screen.' });
+      await connectZoho(code);
+      res.json(syncStatus());
+    } catch (err) {
+      if (/grant code|Zoho/i.test(err.message)) return res.status(400).json({ error: err.message });
+      next(err);
+    }
+  });
 
   app.post('/api/sync', auth.requireAdmin, async (_req, res, next) => {
     try {

@@ -1,8 +1,12 @@
 'use strict';
 /**
- * Hosted site: decides when to start a Zoho sync build, and starts one through the
- * Netlify build hook. Shared by the hourly scheduled function and the admin "sync now" button.
+ * Hosted site: decides when to run a Zoho sync, and starts one by calling the site's
+ * background function (which may run up to 15 minutes). Shared by the hourly scheduled
+ * function and the admin "sync now" button. Syncing this way doesn't deploy the site, so it
+ * doesn't use Netlify's per-deploy credits.
  */
+const crypto = require('crypto');
+
 const HOUR = 60 * 60 * 1000;
 
 function localParts(date, timeZone) {
@@ -14,8 +18,8 @@ function localParts(date, timeZone) {
 /** state = the "sync-state" document written by scripts/sync-once.js. */
 function shouldTrigger(state, now, { timeZone = 'America/New_York', dailyAt = '06:00' } = {}) {
   const since = (iso) => (iso ? now - Date.parse(iso) : Infinity);
-  if (since(state.triggeredAt) < 50 * 60 * 1000 && !(Date.parse(state.finishedAt) > Date.parse(state.triggeredAt))) {
-    return { trigger: false, reason: 'a sync build is already running' };
+  if (since(state.triggeredAt) < 20 * 60 * 1000 && !(Date.parse(state.finishedAt) > Date.parse(state.triggeredAt))) {
+    return { trigger: false, reason: 'a sync is already running' };
   }
   if (state.lastError && since(state.finishedAt) < 6 * HOUR) {
     return { trigger: false, reason: 'the last attempt failed; retrying within 6 hours' };
@@ -29,11 +33,28 @@ function shouldTrigger(state, now, { timeZone = 'America/New_York', dailyAt = '0
   return { trigger: false, reason: 'already up to date today' };
 }
 
-/** saveState(obj) persists the "sync-state" document. */
-async function triggerBuild(hook, saveState, state, title = 'Zoho sync') {
-  const res = await fetch(`${hook}?trigger_title=${encodeURIComponent(title)}`, { method: 'POST', body: '{}' });
-  if (!res.ok) throw new Error(`Build hook returned HTTP ${res.status}`);
-  await saveState({ ...state, triggeredAt: new Date().toISOString() });
+/** Shared secret so only the site itself can start the background sync. */
+function syncKey(env = process.env) {
+  return crypto.createHash('sha256').update(`sales-dashboard-sync:${env.ZOHO_CLIENT_SECRET || ''}:${env.SITE_ID || ''}`).digest('hex');
 }
 
-module.exports = { shouldTrigger, triggerBuild };
+function validSyncKey(given, env = process.env) {
+  const want = Buffer.from(syncKey(env));
+  const got = Buffer.from(String(given || ''));
+  return got.length === want.length && crypto.timingSafeEqual(got, want);
+}
+
+/**
+ * Start the background sync. saveState(obj) persists the "sync-state" document.
+ * baseUrl: the site's URL (Netlify sets URL in functions).
+ */
+async function startSync(baseUrl, saveState, state, reason = 'sync') {
+  if (!baseUrl) throw new Error('Site URL unknown: set SITE_URL');
+  await saveState({ ...state, triggeredAt: new Date().toISOString(), triggerReason: reason });
+  const res = await fetch(`${baseUrl.replace(/\/$/, '')}/.netlify/functions/zoho-sync-background`, {
+    method: 'POST', headers: { 'x-sync-key': syncKey() },
+  });
+  if (!res.ok) throw new Error(`Starting the sync failed: HTTP ${res.status}`);
+}
+
+module.exports = { shouldTrigger, startSync, syncKey, validSyncKey };

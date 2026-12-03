@@ -8,7 +8,7 @@ process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'sd-hosted-'));
 process.env.DEMO_MODE = 'false';
 process.env.SYNC_START_DATE = '2026-01-01';
 
-const { shouldTrigger } = require('../server/sync-trigger');
+const { shouldTrigger, syncKey, validSyncKey } = require('../server/sync-trigger');
 const { resolveRefreshToken } = require('../server/zoho-auth');
 const { fileBackend } = require('../server/storage');
 const { Store, Syncer } = require('../server/sync');
@@ -84,4 +84,12 @@ test('sync with a time limit loads newest invoices first and resumes next run', 
   assert.deepEqual(fetched, ['4', '3', '2', '1']);
   assert.equal(store.data.partial, null);
   assert.equal(Object.keys(store.data.invoices).length, 4);
+});
+
+test('background sync only starts with the site\'s own key', () => {
+  const env = { ZOHO_CLIENT_SECRET: 's', SITE_ID: 'site' };
+  assert.equal(validSyncKey(syncKey(env), env), true);
+  assert.equal(validSyncKey('nope', env), false);
+  assert.equal(validSyncKey(undefined, env), false);
+  assert.equal(validSyncKey(syncKey({ ...env, ZOHO_CLIENT_SECRET: 'other' }), env), false);
 });

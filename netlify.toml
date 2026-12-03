@@ -1,13 +1,12 @@
-# Every build also refreshes the Zoho data (incremental, a minute or two). The hourly
-# scheduled function starts a build each morning at 6 AM through the SYNC_BUILD_HOOK.
+# The Zoho data is refreshed by functions, not builds: the hourly scheduled function starts
+# the background sync each morning at 6 AM. (Deploys cost credits on Netlify's free plan;
+# syncing this way doesn't deploy.)
 [build]
-  command = "npm run build && node scripts/sync-once.js --build"
+  command = "npm run build"
   publish = "public"
 
 [build.environment]
   NODE_VERSION = "22"
-  STORAGE = "netlify"
-  DEMO_MODE = "false"
 
 [functions]
   directory = "netlify/functions"
