@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Liberty Sales Dashboard</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="loading" id="loading"><div><div class="spinner"></div>Loading your numbers…</div></div>
+
+  <div class="app">
+    <aside class="sidebar" id="sidebar">
+      <div class="brand">
+        <div class="brand-mark">LS</div>
+        <div>
+          <div class="brand-name">Liberty Supply</div>
+          <div class="brand-sub">Sales Dashboard</div>
+        </div>
+      </div>
+
+      <div class="nav-label">Dashboard</div>
+      <nav id="nav"></nav>
+
+      <div class="sidebar-foot">
+        <div class="user-chip">
+          <div class="avatar" id="avatar"></div>
+          <div>
+            <div class="user-name" id="user-name"></div>
+            <div class="user-role" id="user-role"></div>
+          </div>
+        </div>
+        <button class="link-btn" id="logout">Sign out →</button>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <button class="btn ghost mobile-toggle" id="menu-btn" aria-label="Menu">☰</button>
+        <div class="page-title">
+          <h1 id="page-title">Overview</h1>
+          <div class="sub" id="page-sub"></div>
+        </div>
+        <div class="spacer"></div>
+        <div class="sync-pill" id="sync-pill"><span class="led"></span><span id="sync-text">—</span></div>
+      </header>
+
+      <div class="filters" style="margin-bottom:18px">
+        <div class="segmented" id="period-picker" role="tablist" aria-label="Time period"></div>
+        <span class="custom-range" id="custom-range">
+          <input type="date" id="custom-start" aria-label="Start date" />
+          <span class="muted">to</span>
+          <input type="date" id="custom-end" aria-label="End date" />
+          <button class="btn" id="custom-apply">Apply</button>
+        </span>
+        <select id="rep-picker" aria-label="Sales rep" hidden></select>
+      </div>
+
+      <div id="banners"></div>
+
+      <!-- ===================== OVERVIEW ===================== -->
+      <section class="section" data-section="overview">
+        <div class="kpis five" id="overview-kpis"></div>
+        <div class="grid cols-2">
+          <div class="card">
+            <div class="card-head">
+              <h2>Sales &amp; gross profit</h2><span class="hint">last 12 months, excl. tax</span>
+              <div class="right legend"><span><i class="sw" style="background:var(--series-1)"></i>Sales</span><span><i class="sw" style="background:var(--series-3)"></i>Gross profit</span></div>
+            </div>
+            <div class="chart-box"><canvas id="chart-trend"></canvas></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2>Top accounts</h2><span class="hint" id="top-hint"></span></div>
+            <div class="chart-box"><canvas id="chart-top"></canvas></div>
+          </div>
+        </div>
+        <div class="grid cols-2e">
+          <div class="card" id="leaderboard-card">
+            <div class="card-head"><h2 id="leader-title">Sales rep leaderboard</h2><span class="hint">sales in period</span></div>
+            <div class="leader" id="leaderboard"></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2>Accounts needing attention</h2><span class="hint" id="risk-hint"></span></div>
+            <div class="table-wrap" id="risk-table"></div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>Accounts</h2><span class="hint">top 10 this period</span><div class="right"><button class="btn ghost" data-goto="accounts">View all accounts →</button></div></div>
+          <div class="table-wrap" id="overview-accounts"></div>
+        </div>
+      </section>
+
+      <!-- ===================== ACCOUNTS ===================== -->
+      <section class="section" data-section="accounts">
+        <div class="kpis" id="accounts-kpis"></div>
+        <div class="card">
+          <div class="card-head">
+            <h2>All accounts</h2><span class="hint">click an account for its history</span>
+            <div class="table-tools">
+              <select id="acct-filter" aria-label="Filter accounts">
+                <option value="all">All accounts</option>
+                <option value="active">Bought this period</option>
+                <option value="inactive">No sales this period</option>
+                <option value="risk">At risk</option>
+              </select>
+              <input type="search" id="acct-search" placeholder="Search accounts…" />
+            </div>
+          </div>
+          <div class="table-wrap" id="accounts-table"></div>
+        </div>
+      </section>
+
+      <!-- ===================== PROFIT ===================== -->
+      <section class="section" data-section="profit">
+        <div class="kpis" id="profit-kpis"></div>
+        <div class="grid cols-2">
+          <div class="card">
+            <div class="card-head"><h2>Gross margin by month</h2><span class="hint">gross profit ÷ sales</span></div>
+            <div class="chart-box short"><canvas id="chart-margin"></canvas></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2>Where cost comes from</h2><span class="hint">invoices this period</span></div>
+            <div id="coverage"></div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <h2>Invoice profitability</h2><span class="hint">sales excl. tax − linked POs</span>
+            <div class="table-tools"><input type="search" id="inv-search" placeholder="Search invoice, account, PO…" /></div>
+          </div>
+          <div class="table-wrap" id="invoice-table"></div>
+        </div>
+        <div class="card" id="unlinked-card" style="margin-top:14px">
+          <div class="card-head"><h2>POs not tied to a sales order</h2><span class="hint" id="unlinked-hint"></span></div>
+          <div class="table-wrap" id="unlinked-table"></div>
+        </div>
+      </section>
+
+      <!-- ===================== SHIPPING ===================== -->
+      <section class="section" data-section="shipping">
+        <div class="kpis" id="shipping-kpis"></div>
+        <div class="grid cols-2">
+          <div class="card">
+            <div class="card-head"><h2 id="ship-chart-title">Shipping &amp; postage by month</h2></div>
+            <div class="chart-box short"><canvas id="chart-shipping"></canvas></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2>How it's calculated</h2></div>
+            <div class="explain" id="ship-explain"></div>
+          </div>
+        </div>
+        <div class="card" id="ship-expenses-card">
+          <div class="card-head"><h2>Shipping &amp; postage expenses</h2><span class="hint">from Zoho Books expenses</span></div>
+          <div class="table-wrap" id="ship-table"></div>
+        </div>
+      </section>
+
+      <!-- ===================== ORDERS & A/R ===================== -->
+      <section class="section" data-section="orders">
+        <div class="kpis" id="orders-kpis"></div>
+        <div class="grid cols-2e">
+          <div class="card">
+            <div class="card-head"><h2>Open sales orders</h2><span class="hint">not fully invoiced · totals incl. tax</span></div>
+            <div class="table-wrap" id="orders-table"></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2>Overdue invoices</h2><span class="hint">as of today</span></div>
+            <div class="table-wrap" id="overdue-table"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===================== REPS ===================== -->
+      <section class="section" data-section="reps">
+        <div class="grid cols-2e">
+          <div class="card">
+            <div class="card-head"><h2>Sales by rep</h2><span class="hint">period, excl. tax</span>
+              <div class="right legend"><span><i class="sw" style="background:var(--series-1)"></i>Sales</span><span><i class="sw" style="background:var(--series-3)"></i>Gross profit</span></div>
+            </div>
+            <div class="chart-box short"><canvas id="chart-reps"></canvas></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2>Leaderboard</h2></div>
+            <div class="leader" id="reps-leader"></div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>Rep performance</h2><span class="hint">click a rep to see the dashboard as they see it</span></div>
+          <div class="table-wrap" id="reps-table"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div class="drawer-backdrop" id="drawer-backdrop"></div>
+  <aside class="drawer" id="drawer" aria-hidden="true">
+    <button class="btn ghost close" id="drawer-close">Close ✕</button>
+    <div id="drawer-body"></div>
+  </aside>
+
+  <script src="/vendor/chart.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,111 @@
+'use strict';
+/**
+ * Generates realistic sample data (same shape as the Zoho cache) so the dashboard can be
+ * previewed without Zoho credentials. Nothing here touches Zoho.
+ */
+const { addMonths } = require('./sync');
+const { todayIn } = require('./metrics');
+
+function rng(seed) {
+  let s = seed >>> 0;
+  return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; };
+}
+
+const REPS = [
+  { id: 'demo-dom', name: 'Dom Pedota', weight: 0.4 },
+  { id: 'demo-rob', name: 'Rob Peterson', weight: 0.35 },
+  { id: 'demo-kyle', name: 'Kyle Shakespeare', weight: 0.25 },
+];
+const PREFIX = ['Atlas', 'Summit', 'Keystone', 'Harbor', 'Granite', 'Northgate', 'Pioneer', 'Riverside', 'Ironclad', 'Bayview', 'Liberty Bell', 'Crescent', 'Delaware Valley', 'Garden State', 'Hudson', 'Raritan', 'Sterling', 'Union', 'Meadowlands', 'Pinecrest'];
+const SUFFIX = ['Fabricators', 'Manufacturing', 'Paper Mill', 'Machine Works', 'Construction', 'Auto Care', 'Packaging', 'Foods Inc.', 'Plastics', 'Metalworks'];
+const VENDORS = ['Zoro', 'Arbill', 'Grainger', 'MSC Industrial', 'Fastenal', 'Global Industrial', 'Uline'];
+
+function generateDemoData(startDate) {
+  const rand = rng(42);
+  const pick = (arr) => arr[Math.floor(rand() * arr.length)];
+  const today = todayIn();
+
+  const customers = [];
+  for (let i = 0; i < 46; i++) {
+    const r = rand();
+    let acc = 0; let rep = REPS[0];
+    for (const x of REPS) { acc += x.weight; if (r <= acc) { rep = x; break; } }
+    customers.push({
+      id: `demo-cust-${i}`,
+      name: `${PREFIX[i % PREFIX.length]} ${SUFFIX[(i + Math.floor(i / PREFIX.length) * 3) % SUFFIX.length]}`,
+      rep, size: 0.3 + rand() * 2.5, margin: 0.18 + rand() * 0.22,
+      taxRate: rand() < 0.6 ? 0.06625 : 0, churnAfter: rand() < 0.12 ? addMonths(today, -3) : null,
+    });
+  }
+
+  const data = { invoices: {}, salesorders: {}, purchaseorders: {}, expenses: {}, lastSync: new Date().toISOString(), syncStartDate: startDate };
+  let invN = 1; let soN = 1; let poN = 1; let expN = 1;
+  const pad = (n) => String(n).padStart(5, '0');
+
+  // Walk day by day from start to today.
+  for (let d = new Date(`${startDate}T00:00:00Z`); d.toISOString().slice(0, 10) <= today; d.setUTCDate(d.getUTCDate() + 1)) {
+    const iso = d.toISOString().slice(0, 10);
+    const dow = d.getUTCDay();
+    if (dow === 0 || dow === 6) continue;
+    const month = Number(iso.slice(5, 7));
+    const seasonal = 1 + 0.15 * Math.sin((month / 12) * Math.PI * 2);
+    const growth = 1 + (Date.parse(iso) - Date.parse(startDate)) / (3.15e10 * 4);
+
+    const orders = Math.floor(rand() * 6 * seasonal * growth) + 1;
+    for (let k = 0; k < orders; k++) {
+      const c = pick(customers);
+      if (c.churnAfter && iso > c.churnAfter) continue;
+      const sub = Math.round((150 + rand() * 2200 * c.size) * 100) / 100;
+      const shipping = rand() < 0.15 ? Math.round(rand() * 60 * 100) / 100 : 0;
+      const tax = Math.round(sub * c.taxRate * 100) / 100;
+      const soNumber = `SO-${pad(soN++)}`;
+      const cost = Math.round(sub * (1 - c.margin + (rand() - 0.5) * 0.08) * 100) / 100;
+      const viaPO = rand() < 0.8;
+      const status = iso > addMonths(today, 0).slice(0, 8) + '01' && rand() < 0.15 ? 'draft'
+        : (Date.parse(today) - Date.parse(iso) > 45 * 864e5 ? (rand() < 0.93 ? 'paid' : 'overdue') : pick(['sent', 'sent', 'paid', 'overdue']));
+      const total = Math.round((sub + shipping + tax) * 100) / 100;
+      const due = new Date(Date.parse(iso) + 30 * 864e5).toISOString().slice(0, 10);
+
+      data.salesorders[`so${soN}`] = {
+        id: `so${soN}`, number: soNumber, date: iso, status: 'closed', order_status: 'closed', invoiced_status: 'invoiced',
+        customer_id: c.id, customer_name: c.name, salesperson_name: c.rep.name, total, invoiced_amount: total, reference_number: '', shipment_date: '',
+      };
+      if (viaPO) {
+        const pid = `po${poN}`;
+        data.purchaseorders[pid] = {
+          id: pid, number: `PO-${pad(poN++)}`, date: iso, status: 'billed', vendor_name: pick(VENDORS),
+          reference_number: soNumber, so_numbers: [soNumber], total: cost,
+        };
+      }
+      const id = `inv${invN}`;
+      data.invoices[id] = {
+        id, number: `INV-${pad(invN++)}`, date: iso, due_date: due, status: status === 'overdue' && due >= today ? 'sent' : status,
+        customer_id: c.id, customer_name: c.name, salesperson_id: c.rep.id, salesperson_name: c.rep.name,
+        reference_number: soNumber, sales: Math.round((sub + shipping) * 100) / 100, sub_total: sub, tax, total,
+        shipping_charge: shipping, balance: status === 'paid' ? 0 : total,
+        salesorders: [{ number: soNumber, sub_total: sub }], inventory_cost: viaPO ? 0 : cost, modified: iso,
+      };
+    }
+    // Weekly shipping & postage expense every Monday.
+    if (dow === 1) {
+      const eid = `exp${expN++}`;
+      data.expenses[eid] = { id: eid, date: iso, account_name: 'Shipping & postage', amount: Math.round((450 + rand() * 1200) * 100) / 100, description: 'Weekly UPS/USPS', vendor_name: '' };
+    }
+  }
+
+  // Some open sales orders not yet invoiced, plus a stock PO with no SO.
+  for (let k = 0; k < 14; k++) {
+    const c = pick(customers);
+    const sid = `open${k}`;
+    const total = Math.round((300 + rand() * 4000) * 100) / 100;
+    data.salesorders[sid] = {
+      id: sid, number: `SO-${pad(soN++)}`, date: addMonths(today, 0).slice(0, 8) + String(1 + Math.floor(rand() * Number(today.slice(8, 10)))).padStart(2, '0'),
+      status: 'open', order_status: 'open', invoiced_status: rand() < 0.3 ? 'partially_invoiced' : 'not_invoiced',
+      customer_id: c.id, customer_name: c.name, salesperson_name: c.rep.name, total, invoiced_amount: 0, reference_number: '', shipment_date: '',
+    };
+  }
+  data.purchaseorders.stock1 = { id: 'stock1', number: `PO-${pad(poN++)}`, date: today, status: 'open', vendor_name: 'Global Industrial', reference_number: 'Stock replenishment', so_numbers: [], total: 1840.55 };
+  return data;
+}
+
+module.exports = { generateDemoData, DEMO_REPS: REPS };

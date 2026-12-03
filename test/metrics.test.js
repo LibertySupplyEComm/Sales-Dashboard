@@ -1,0 +1,103 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert');
+const path = require('path');
+const os = require('os');
+process.env.DATA_DIR = require('fs').mkdtempSync(path.join(os.tmpdir(), 'sd-test-'));
+process.env.DEMO_MODE = 'false';
+
+const { normalizeInvoice, normalizePurchaseOrder, soNumbersIn } = require('../server/sync');
+const metrics = require('../server/metrics');
+
+function store(data) {
+  return { version: Math.random(), data: { invoices: {}, salesorders: {}, purchaseorders: {}, expenses: {}, ...data } };
+}
+const inv = (o) => ({ status: 'sent', balance: 0, due_date: '', salesorders: [], inventory_cost: 0, shipping_charge: 0, sub_total: o.sales, ...o });
+const so = (number, total, rep = 'Dom Pedota') => ({ id: number, number, date: '2026-11-01', status: 'closed', customer_id: 'c1', customer_name: 'A', salesperson_name: rep, total, invoiced_amount: total });
+
+test('parses SO numbers from PO references', () => {
+  assert.deepStrictEqual(soNumbersIn('SO-00683 / SO-00710 / so-00711'), ['SO-00683', 'SO-00710', 'SO-00711']);
+  assert.deepStrictEqual(soNumbersIn('SO-00758 / Cust PO 57537-Shop'), ['SO-00758']);
+  assert.deepStrictEqual(normalizePurchaseOrder({ purchaseorder_id: 1, reference_number: 'Stock', total: 5 }).so_numbers, []);
+});
+
+test('invoice normaliser excludes tax and links sales orders', () => {
+  const n = normalizeInvoice({
+    invoice_id: 1, invoice_number: 'INV-1', date: '2026-12-02', status: 'sent', customer_id: 9, customer_name: 'X',
+    salesperson_id: 5, salesperson_name: 'Rob Peterson ', reference_number: 'SO-00755', bcy_total: 126.46, bcy_tax_total: 7.86,
+    bcy_sub_total: 118.6, salesorders: [{ salesorder_number: 'SO-00755', sub_total: 118.6 }],
+    line_items: [{ quantity: 1, purchase_price: 71.5 }],
+  });
+  assert.strictEqual(n.sales, 118.6);
+  assert.strictEqual(n.salesperson_name, 'Rob Peterson');
+  assert.deepStrictEqual(n.salesorders, [{ number: 'SO-00755', sub_total: 118.6 }]);
+  assert.strictEqual(n.inventory_cost, 71.5);
+});
+
+test('a PO covering several SOs is split by SO value; partial invoices get a proportional share', () => {
+  const s = store({
+    salesorders: { a: so('SO-1', 300), b: so('SO-2', 100) },
+    purchaseorders: { p: { id: 'p', number: 'PO-1', date: '2026-11-02', status: 'billed', so_numbers: ['SO-1', 'SO-2'], total: 200 } },
+    invoices: {
+      // SO-1 (sub 300) invoiced in two halves; SO-2 fully invoiced.
+      i1: inv({ id: 'i1', number: 'INV-1', date: '2026-11-05', customer_id: 'c1', customer_name: 'A', salesperson_id: 'd', salesperson_name: 'Dom Pedota', sales: 150, salesorders: [{ number: 'SO-1', sub_total: 300 }] }),
+      i2: inv({ id: 'i2', number: 'INV-2', date: '2026-11-06', customer_id: 'c1', customer_name: 'A', salesperson_id: 'd', salesperson_name: 'Dom Pedota', sales: 150, salesorders: [{ number: 'SO-1', sub_total: 300 }] }),
+      i3: inv({ id: 'i3', number: 'INV-3', date: '2026-11-07', customer_id: 'c2', customer_name: 'B', salesperson_id: 'r', salesperson_name: 'Rob Peterson', sales: 100, salesorders: [{ number: 'SO-2', sub_total: 100 }] }),
+    },
+  });
+  const m = metrics.buildModel(s);
+  const byId = Object.fromEntries(m.invoices.map((i) => [i.id, i]));
+  // PO $200 -> SO-1 $150, SO-2 $50; SO-1 cost split over two half-invoices.
+  assert.strictEqual(byId.i1.cost, 75);
+  assert.strictEqual(byId.i2.cost, 75);
+  assert.strictEqual(byId.i3.cost, 50);
+  assert.strictEqual(byId.i3.gp, 50);
+});
+
+test('stock invoices fall back to inventory cost; void and draft invoices are excluded', () => {
+  const s = store({
+    invoices: {
+      a: inv({ id: 'a', date: '2026-12-01', customer_id: 'c', customer_name: 'C', salesperson_name: 'Dom Pedota', sales: 100, inventory_cost: 60 }),
+      v: inv({ id: 'v', date: '2026-12-01', status: 'void', customer_id: 'c', customer_name: 'C', salesperson_name: 'Dom Pedota', sales: 999 }),
+      d: inv({ id: 'd', date: '2026-12-01', status: 'draft', customer_id: 'c', customer_name: 'C', salesperson_name: 'Dom Pedota', sales: 500 }),
+    },
+  });
+  const m = metrics.buildModel(s);
+  assert.strictEqual(m.invoices.length, 1);
+  assert.strictEqual(m.invoices[0].cost_source, 'inventory');
+  assert.strictEqual(m.invoices[0].gp, 40);
+  assert.strictEqual(m.drafts.length, 1);
+});
+
+test('a rep only sees their own invoices and gets a sales-share of shipping', () => {
+  const s = store({
+    invoices: {
+      d1: inv({ id: 'd1', date: '2026-12-01', customer_id: 'c1', customer_name: 'A', salesperson_id: 'dom', salesperson_name: 'Dom Pedota', sales: 300 }),
+      r1: inv({ id: 'r1', date: '2026-12-01', customer_id: 'c2', customer_name: 'B', salesperson_id: 'rob', salesperson_name: 'Rob Peterson', sales: 700 }),
+    },
+    expenses: { e: { id: 'e', date: '2026-12-01', account_name: 'Shipping & postage', amount: 100 } },
+  });
+  const m = metrics.buildModel(s);
+  const period = metrics.resolvePeriod('this_month', '2026-12-03');
+  const dom = metrics.dashboard(m, { isCompany: false, matcher: metrics.repMatcher({ name: 'dom pedota' }) }, period, '2026-12-03');
+  assert.strictEqual(dom.kpi.sales, 300);
+  assert.deepStrictEqual(dom.customers.map((c) => c.name), ['A']);
+  assert.strictEqual(dom.kpi.shipping, 30);
+  assert.strictEqual(dom.kpi.shippingCompany, 100);
+  assert.strictEqual(dom.reps, undefined);
+  const all = metrics.dashboard(m, { isCompany: true, matcher: metrics.companyMatcher }, period, '2026-12-03');
+  assert.strictEqual(all.kpi.sales, 1000);
+  assert.strictEqual(all.kpi.shipping, 100);
+  assert.strictEqual(all.reps.length, 2);
+});
+
+test('period presets', () => {
+  const t = '2026-12-03';
+  const r = (k) => { const p = metrics.resolvePeriod(k, t); return [p.start, p.end, p.prevStart, p.prevEnd]; };
+  assert.deepStrictEqual(r('this_month'), ['2026-12-01', '2026-12-03', '2026-11-01', '2026-11-03']);
+  assert.deepStrictEqual(r('last_month'), ['2026-11-01', '2026-11-30', '2026-10-01', '2026-10-31']);
+  assert.deepStrictEqual(r('this_quarter'), ['2026-10-01', '2026-12-03', '2026-07-01', '2026-09-03']);
+  assert.deepStrictEqual(r('last_quarter'), ['2026-07-01', '2026-09-30', '2026-04-01', '2026-06-30']);
+  assert.deepStrictEqual(r('ytd'), ['2026-01-01', '2026-12-03', '2025-01-01', '2025-12-03']);
+  assert.deepStrictEqual(r('last_year'), ['2025-01-01', '2025-12-31', '2024-01-01', '2024-12-31']);
+});

@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Sign in · Liberty Sales Dashboard</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <main class="login-page">
+    <form class="login-card" id="login-form" autocomplete="on">
+      <div class="brand-mark" aria-hidden="true">LS</div>
+      <h1>Sales Dashboard</h1>
+      <p>Liberty Industrial Supply · live from Zoho Books</p>
+      <label for="username">Username</label>
+      <input id="username" name="username" type="text" autocomplete="username" required autofocus />
+      <label for="password">Password</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required />
+      <button class="btn" type="submit">Sign in</button>
+      <div class="login-error" id="error" role="alert"></div>
+      <div class="demo-hint" id="demo-hint" hidden></div>
+    </form>
+  </main>
+  <script src="/login.js"></script>
+</body>
+</html>

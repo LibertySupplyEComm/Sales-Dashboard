@@ -1,0 +1,69 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'sd-sync-'));
+process.env.DEMO_MODE = 'false';
+process.env.SYNC_START_DATE = '2026-01-01';
+
+const { Store, Syncer } = require('../server/sync');
+const metrics = require('../server/metrics');
+
+// Responses shaped like real Zoho Books API output.
+function fakeZoho({ modified = 't1' } = {}) {
+  const calls = [];
+  return {
+    calls,
+    requestCount: 0,
+    async listAll(p, key, query) {
+      calls.push(p);
+      if (p === '/invoices') return [{ invoice_id: '1', last_modified_time: modified }, { invoice_id: '2', last_modified_time: 't1' }];
+      if (p === '/salesorders') return [{ salesorder_id: 's1', salesorder_number: 'SO-00755', date: '2026-12-02', status: 'closed', customer_id: 'c1', customer_name: 'American Tire', salesperson_name: 'Rob Peterson ', total: 126.46, total_invoiced_amount: 126.46 }];
+      if (p === '/purchaseorders') return [
+        { purchaseorder_id: 'p1', purchaseorder_number: 'PO-1', date: '2026-12-02', status: 'billed', reference_number: 'SO-00755 / Cust PO 1', total: 71.5 },
+        { purchaseorder_id: 'p2', purchaseorder_number: 'PO-2', date: '2026-12-02', status: 'open', reference_number: 'Stock', total: 10 },
+      ];
+      if (p === '/expenses') return query.account_name === 'Shipping & postage' ? [{ expense_id: 'e1', date: '2026-12-01', account_name: 'Shipping & postage', bcy_total_without_tax: 38.25 }] : [];
+      return [];
+    },
+    async get(p) {
+      calls.push(p);
+      const id = p.split('/').pop();
+      return { invoice: {
+        invoice_id: id, invoice_number: `INV-${id}`, date: '2026-12-02', due_date: '2027-01-01', status: id === '2' ? 'draft' : 'sent',
+        customer_id: 'c1', customer_name: 'American Tire', salesperson_id: '136001', salesperson_name: 'Rob Peterson ',
+        reference_number: 'SO-00755', bcy_total: 126.46, bcy_tax_total: 7.86, bcy_sub_total: 118.6, balance: 126.46,
+        salesorders: [{ salesorder_number: 'SO-00755', sub_total: 118.6 }], line_items: [{ quantity: 1, purchase_price: 71.5 }], last_modified_time: id === '1' ? modified : 't1',
+      } };
+    },
+  };
+}
+
+test('full sync then incremental sync only refetches changed invoices', async () => {
+  const store = new Store();
+  const z1 = fakeZoho();
+  await new Syncer(z1, store).sync();
+  assert.strictEqual(z1.calls.filter((c) => c.startsWith('/invoices/')).length, 2);
+  assert.ok(store.data.lastSync);
+
+  const m = metrics.buildModel(store);
+  assert.strictEqual(m.invoices.length, 1); // draft excluded
+  const inv = m.invoices[0];
+  assert.strictEqual(inv.sales, 118.6);
+  assert.strictEqual(inv.cost, 71.5);
+  assert.strictEqual(inv.cost_source, 'po');
+  assert.strictEqual(m.unlinkedPOs.length, 1);
+
+  const z2 = fakeZoho({ modified: 't2' });
+  await new Syncer(z2, store).sync();
+  assert.deepStrictEqual(z2.calls.filter((c) => c.startsWith('/invoices/')), ['/invoices/1']);
+
+  // A rep login configured by name matches despite Zoho's trailing space.
+  const period = metrics.resolvePeriod('this_month', '2026-12-03');
+  const rob = metrics.dashboard(metrics.buildModel(store), { isCompany: false, matcher: metrics.repMatcher({ name: 'Rob Peterson' }) }, period, '2026-12-03');
+  assert.strictEqual(rob.kpi.sales, 118.6);
+  assert.strictEqual(rob.kpi.shipping, 38.25);
+  assert.strictEqual(rob.kpi.draftCount, 1);
+});

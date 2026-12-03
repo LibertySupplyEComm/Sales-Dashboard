@@ -1,0 +1,610 @@
+'use strict';
+/* global Chart */
+
+// ------------------------------------------------------------------ helpers
+const $ = (sel, root = document) => root.querySelector(sel);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+const usd0 = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
+const usd2 = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const money = (v) => usd0.format(v || 0);
+const money2 = (v) => usd2.format(v || 0);
+const compact = (v) => {
+  const a = Math.abs(v || 0);
+  if (a >= 1e6) return `$${(v / 1e6).toFixed(2)}M`;
+  if (a >= 1e4) return `$${(v / 1e3).toFixed(1)}K`;
+  return money(v);
+};
+const pct = (v, d = 1) => (v === null || v === undefined || !isFinite(v) ? '—' : `${v.toFixed(d)}%`);
+const fmtDate = (iso) => (iso ? new Date(`${iso}T12:00:00`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '—');
+const daysAgo = (iso) => Math.round((Date.now() - Date.parse(`${iso}T12:00:00`)) / 864e5);
+
+const ICONS = {
+  overview: '<path d="M3 13h8V3H3zM13 21h8V11h-8zM3 21h8v-6H3zM13 3v6h8V3z"/>',
+  accounts: '<path d="M16 11a4 4 0 1 0-8 0M3 21a9 9 0 0 1 18 0"/><circle cx="12" cy="7" r="4"/>',
+  profit: '<path d="M3 17l6-6 4 4 8-8"/><path d="M14 7h7v7"/>',
+  shipping: '<path d="M1 7h13v10H1zM14 11h4l3 3v3h-7z"/><circle cx="5.5" cy="18.5" r="1.8"/><circle cx="17.5" cy="18.5" r="1.8"/>',
+  orders: '<path d="M6 2h9l5 5v15H6z"/><path d="M14 2v6h6M9 13h8M9 17h8"/>',
+  reps: '<path d="M8 21h8M12 17v4M7 4h10v5a5 5 0 0 1-10 0z"/><path d="M17 5h3v2a3 3 0 0 1-3 3M7 5H4v2a3 3 0 0 0 3 3"/>',
+  dollar: '<path d="M12 2v20M17 6H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/>',
+  pie: '<path d="M21 15.5A9 9 0 1 1 8.5 3"/><path d="M21 12A9 9 0 0 0 12 3v9z"/>',
+  receipt: '<path d="M5 2h14v20l-3-2-3 2-3-2-3 2-2-2z"/><path d="M9 7h6M9 11h6"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  alert: '<path d="M12 3l10 18H2z"/><path d="M12 10v4M12 17.5v.5"/>',
+  draft: '<path d="M4 20h4L19 9l-4-4L4 16z"/>',
+};
+const icon = (name) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICONS[name] || ''}</svg>`;
+
+const SECTIONS = [
+  { key: 'overview', label: 'Overview', dot: '--series-1' },
+  { key: 'accounts', label: 'Accounts', dot: '--series-3' },
+  { key: 'profit', label: 'Profitability', dot: '--series-6' },
+  { key: 'shipping', label: 'Shipping', dot: '--series-2' },
+  { key: 'orders', label: 'Orders & A/R', dot: '--series-4' },
+  { key: 'reps', label: 'Sales Reps', dot: '--series-7', admin: true },
+];
+
+const state = {
+  me: null,
+  period: localStorage.getItem('period') || 'this_month',
+  rep: 'all',
+  customStart: '', customEnd: '',
+  section: (location.hash || '#overview').slice(1),
+  data: null,
+  charts: {},
+  sorts: {},
+  lastSync: null,
+};
+
+async function api(path, opts) {
+  const res = await fetch(path, { credentials: 'same-origin', ...opts });
+  if (res.status === 401) { location.href = '/login'; throw new Error('signed out'); }
+  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.statusText);
+  return res.json();
+}
+
+// ------------------------------------------------------------------ KPI tiles
+function delta(cur, prev, { invert = false, isPct = false } = {}) {
+  if (prev === null || prev === undefined || cur === null || cur === undefined) return '';
+  let change; let txt;
+  if (isPct) { change = cur - prev; txt = `${Math.abs(change).toFixed(1)} pts`; } else {
+    if (!prev) return '<span class="delta flat">new</span>';
+    change = ((cur - prev) / Math.abs(prev)) * 100; txt = `${Math.abs(change).toFixed(1)}%`;
+  }
+  if (Math.abs(change) < 0.05) return '<span class="delta flat">– flat</span>';
+  const good = invert ? change < 0 : change > 0;
+  return `<span class="delta ${good ? 'up' : 'down'}" aria-label="${change > 0 ? 'up' : 'down'} ${txt}">${change > 0 ? '▲' : '▼'} ${txt}</span>`;
+}
+
+function tile({ label, value, meta = '', accent = '--series-1', iconName = 'dollar', hero = false, title = '' }) {
+  return `<div class="kpi${hero ? ' hero' : ''}" style="--accent:var(${accent})" title="${esc(title)}">
+    <div class="label"><span class="icon">${icon(iconName)}</span>${esc(label)}</div>
+    <div class="value tabnum">${value}</div>
+    <div class="meta">${meta}</div>
+  </div>`;
+}
+
+function marginPill(m) {
+  if (m === null || m === undefined) return '<span class="muted">—</span>';
+  const cls = m < 0 ? 'bad' : m < 15 ? 'warn' : m >= 30 ? 'good' : 'info';
+  return `<span class="margin-pill chip ${cls}">${pct(m)}</span>`;
+}
+
+// ------------------------------------------------------------------ tables
+/**
+ * cols: [{ key, label, num, render(row), sort(row) }]
+ */
+function table(el, id, cols, rows, { onRow, limit, empty = 'Nothing to show for this period.' } = {}) {
+  const s = state.sorts[id];
+  let list = rows.slice();
+  if (s) {
+    const col = cols.find((c) => c.key === s.key);
+    const val = col.sort || ((r) => r[col.key]);
+    list.sort((a, b) => {
+      const x = val(a); const y = val(b);
+      const cmp = typeof x === 'string' ? x.localeCompare(y) : (x ?? -Infinity) - (y ?? -Infinity);
+      return s.dir * cmp;
+    });
+  }
+  const total = list.length;
+  if (limit) list = list.slice(0, limit);
+  if (!list.length) { el.innerHTML = `<div class="empty">${esc(empty)}</div>`; return; }
+  el.innerHTML = `<table><thead><tr>${cols.map((c) => `<th class="${c.num ? 'num' : ''}" data-key="${c.key}">${esc(c.label)} ${s && s.key === c.key ? `<span class="arrow">${s.dir > 0 ? '▲' : '▼'}</span>` : ''}</th>`).join('')}</tr></thead>
+    <tbody>${list.map((r, i) => `<tr class="${onRow ? 'clickable' : ''}" data-i="${i}">${cols.map((c) => `<td class="${c.num ? 'num' : ''} ${c.cls || ''}">${c.render ? c.render(r) : esc(r[c.key])}</td>`).join('')}</tr>`).join('')}</tbody></table>
+    ${!limit && total > 25 ? `<div class="table-foot">${total} rows</div>` : ''}`;
+  el.querySelectorAll('th').forEach((th) => th.addEventListener('click', () => {
+    const key = th.dataset.key;
+    const cur = state.sorts[id];
+    const col = cols.find((c) => c.key === key);
+    state.sorts[id] = { key, dir: cur && cur.key === key ? -cur.dir : (col.num ? -1 : 1) };
+    table(el, id, cols, rows, { onRow, limit, empty });
+  }));
+  if (onRow) el.querySelectorAll('tbody tr').forEach((tr) => tr.addEventListener('click', () => onRow(list[Number(tr.dataset.i)])));
+}
+
+// ------------------------------------------------------------------ charts
+function chartDefaults() {
+  Chart.defaults.color = css('--text-secondary');
+  Chart.defaults.font.family = css('--font');
+  Chart.defaults.font.size = 12;
+  Chart.defaults.borderColor = css('--grid');
+  Chart.defaults.plugins.legend.display = false; // legends are rendered in HTML beside the title
+  Object.assign(Chart.defaults.plugins.tooltip, {
+    backgroundColor: '#0b0f17', borderColor: 'rgba(255,255,255,0.12)', borderWidth: 1, padding: 10,
+    titleColor: css('--text-primary'), bodyColor: css('--text-primary'), boxPadding: 4, cornerRadius: 8, usePointStyle: true,
+  });
+}
+
+function makeChart(id, config) {
+  if (state.charts[id]) state.charts[id].destroy();
+  const el = document.getElementById(id);
+  if (!el) return;
+  state.charts[id] = new Chart(el, config);
+}
+
+const moneyAxis = (extra = {}) => ({
+  grid: { color: css('--grid'), drawTicks: false }, border: { display: false },
+  ticks: { callback: (v) => compact(v), padding: 8 }, beginAtZero: true, ...extra,
+});
+const catAxis = { grid: { display: false }, border: { color: css('--axis') }, ticks: { padding: 6 } };
+const barStyle = (color) => ({
+  backgroundColor: color, hoverBackgroundColor: color, borderRadius: { topLeft: 4, topRight: 4 }, borderSkipped: 'bottom',
+  borderWidth: 0, maxBarThickness: 22, categoryPercentage: 0.7, barPercentage: 0.85,
+});
+
+// ------------------------------------------------------------------ rendering
+function renderNav() {
+  const isAdmin = state.me.user.role === 'admin';
+  $('#nav').innerHTML = SECTIONS.filter((s) => !s.admin || isAdmin).map((s) => `
+    <button class="nav-item${state.section === s.key ? ' active' : ''}" data-section="${s.key}">
+      ${icon(s.key)}<span>${s.label}</span><span class="dot" style="background:var(${s.dot})"></span>
+    </button>`).join('');
+  $('#nav').querySelectorAll('.nav-item').forEach((b) => b.addEventListener('click', () => go(b.dataset.section)));
+}
+
+function go(section) {
+  const allowed = SECTIONS.filter((s) => !s.admin || state.me.user.role === 'admin').map((s) => s.key);
+  state.section = allowed.includes(section) ? section : 'overview';
+  history.replaceState(null, '', `#${state.section}`);
+  document.querySelectorAll('.section').forEach((s) => s.classList.toggle('active', s.dataset.section === state.section));
+  renderNav();
+  $('#sidebar').classList.remove('open');
+  const label = SECTIONS.find((s) => s.key === state.section).label;
+  $('#page-title').textContent = label;
+  if (state.data) renderSection();
+}
+
+function renderPeriodPicker() {
+  const p = state.me.periods;
+  $('#period-picker').innerHTML = Object.entries(p).map(([k, label]) => `<button role="tab" data-period="${k}" class="${state.period === k ? 'active' : ''}">${label}</button>`).join('');
+  $('#period-picker').querySelectorAll('button').forEach((b) => b.addEventListener('click', () => {
+    state.period = b.dataset.period;
+    renderPeriodPicker();
+    if (state.period === 'custom') { $('#custom-range').classList.add('show'); return; }
+    localStorage.setItem('period', state.period);
+    $('#custom-range').classList.remove('show');
+    load();
+  }));
+  $('#custom-range').classList.toggle('show', state.period === 'custom');
+}
+
+function renderRepPicker() {
+  const sel = $('#rep-picker');
+  if (state.me.user.role !== 'admin') { sel.hidden = true; return; }
+  sel.hidden = false;
+  sel.innerHTML = `<option value="all">Entire business</option>${state.me.reps.map((r) => `<option value="${esc(r.key)}">${esc(r.name)}</option>`).join('')}`;
+  sel.value = state.rep;
+}
+
+function renderSync(sync) {
+  const pill = $('#sync-pill');
+  pill.className = `sync-pill ${sync.state}`;
+  let text;
+  if (sync.state === 'demo') text = 'Demo data';
+  else if (sync.state === 'syncing') text = sync.progress ? `Syncing Zoho… ${sync.progress.done}/${sync.progress.total}` : `Syncing Zoho… ${sync.message || ''}`;
+  else if (sync.state === 'error') text = 'Zoho sync error';
+  else text = sync.lastSync ? `Zoho · updated ${new Date(sync.lastSync).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : 'Waiting for first sync';
+  $('#sync-text').textContent = text;
+  pill.title = sync.lastError || sync.message || '';
+  if (state.me.user.role === 'admin' && sync.state !== 'demo') {
+    pill.style.cursor = 'pointer';
+    pill.onclick = async () => { renderSync(await api('/api/sync', { method: 'POST' })); };
+  }
+}
+
+function renderBanners() {
+  const d = state.data; const b = [];
+  if (state.me.demo) b.push('<div class="banner">You are viewing <b>generated demo data</b>. Add your Zoho Books credentials to <code>.env</code> to see live numbers.</div>');
+  if (!state.me.demo && !d.lastSync) b.push('<div class="banner warn">The first sync from Zoho Books is running. Numbers fill in as invoices load; this can take several minutes the first time.</div>');
+  if (d.sync && d.sync.state === 'error') b.push(`<div class="banner warn">Last Zoho sync failed: ${esc(d.sync.lastError)}. Showing the most recent data we have.</div>`);
+  $('#banners').innerHTML = b.join('');
+}
+
+function renderSection() {
+  const fn = { overview: renderOverview, accounts: renderAccounts, profit: renderProfit, shipping: renderShipping, orders: renderOrders, reps: renderReps }[state.section];
+  fn && fn();
+}
+
+function headerSub() {
+  const d = state.data;
+  $('#page-sub').textContent = `${d.scope.label} · ${d.period.label} (${fmtDate(d.period.start)} – ${fmtDate(d.period.end)})`;
+}
+
+// ---- Overview
+function renderOverview() {
+  const { kpi, prev, period, scope } = state.data;
+  const cmp = `vs ${period.compareLabel}`;
+  $('#overview-kpis').innerHTML = [
+    tile({ hero: true, label: 'Total sales (excl. tax)', value: money(kpi.sales), meta: `${delta(kpi.sales, prev.sales)} <span>${cmp} (${money(prev.sales)})</span>`, accent: '--series-1', iconName: 'dollar' }),
+    tile({ label: 'Gross profit', value: money(kpi.gp), meta: `${delta(kpi.gp, prev.gp)} <span>sales − PO cost</span>`, accent: '--series-3', iconName: 'profit' }),
+    tile({ label: 'Gross margin', value: pct(kpi.margin), meta: `${delta(kpi.margin, prev.margin, { isPct: true })} <span>${cmp}</span>`, accent: '--series-6', iconName: 'pie' }),
+    tile({ label: scope.isCompany ? 'Shipping & postage' : 'Shipping allocation', value: money(kpi.shipping), meta: scope.isCompany ? `${pct(kpi.sales ? (kpi.shipping / kpi.sales) * 100 : null)} of sales` : `${pct(kpi.shippingShare * 100)} of company ${money(kpi.shippingCompany)}`, accent: '--series-2', iconName: 'shipping' }),
+    tile({ label: 'Profit after shipping', value: money(kpi.netAfterShipping), meta: `${delta(kpi.netAfterShipping, prev.netAfterShipping)} <span>GP − shipping</span>`, accent: '--series-7', iconName: 'profit' }),
+    tile({ label: 'Invoices', value: kpi.invoices.toLocaleString(), meta: `${delta(kpi.invoices, prev.invoices)} <span>avg ${money(kpi.avgInvoice)}</span>`, accent: '--series-5', iconName: 'receipt' }),
+    tile({ label: 'Active accounts', value: kpi.customers.toLocaleString(), meta: `of ${kpi.accounts} total · ${kpi.atRiskCount} at risk`, accent: '--series-3', iconName: 'accounts' }),
+    tile({ label: 'Open order backlog', value: money(kpi.backlog), meta: `${kpi.backlogCount} open sales orders`, accent: '--series-4', iconName: 'orders' }),
+    tile({ label: 'A/R outstanding', value: money(kpi.arOutstanding), meta: kpi.arOverdue > 0 ? `<span class="chip bad">${icon('alert').replace('<svg', '<svg width="11" height="11"')} ${money(kpi.arOverdue)} overdue</span>` : '<span class="chip good">nothing overdue</span>', accent: '--series-8', iconName: 'clock' }),
+  ].join('');
+
+  // Trend
+  const t = state.data.trend;
+  makeChart('chart-trend', {
+    type: 'bar',
+    data: {
+      labels: t.map((x) => x.label),
+      datasets: [
+        { label: 'Sales', data: t.map((x) => x.sales), ...barStyle(css('--series-1')) },
+        { label: 'Gross profit', data: t.map((x) => x.gp), ...barStyle(css('--series-3')) },
+      ],
+    },
+    options: {
+      maintainAspectRatio: false, interaction: { mode: 'index', intersect: false },
+      scales: { x: catAxis, y: moneyAxis() },
+      plugins: { tooltip: { callbacks: { label: (c) => ` ${c.dataset.label}: ${money(c.raw)}`, afterBody: (items) => { const m = t[items[0].dataIndex].margin; return m === null ? '' : `Margin: ${pct(m)}`; } } } },
+    },
+  });
+
+  // Top accounts (single series -> one hue)
+  const top = state.data.customers.filter((c) => c.sales > 0).slice(0, 8);
+  $('#top-hint').textContent = top.length ? `by sales, ${state.data.period.label.toLowerCase()}` : '';
+  makeChart('chart-top', {
+    type: 'bar',
+    data: { labels: top.map((c) => (c.name.length > 26 ? `${c.name.slice(0, 25)}…` : c.name)), datasets: [{ label: 'Sales', data: top.map((c) => c.sales), ...barStyle(css('--series-1')), borderRadius: { topRight: 4, bottomRight: 4 }, borderSkipped: 'left', maxBarThickness: 18 }] },
+    options: {
+      indexAxis: 'y', maintainAspectRatio: false,
+      scales: { x: moneyAxis({ ticks: { callback: (v) => compact(v), maxTicksLimit: 5, maxRotation: 0, padding: 8 } }), y: { grid: { display: false }, border: { color: css('--axis') }, ticks: { color: css('--text-primary') } } },
+      plugins: { tooltip: { callbacks: { label: (c) => ` Sales: ${money(c.raw)} · margin ${pct(top[c.dataIndex].margin)}` } } },
+      onClick: (_e, els) => { if (els[0]) openCustomer(top[els[0].index].id); },
+    },
+  });
+
+  // Leaderboard / rep summary
+  if (scope.isCompany && state.data.reps) {
+    $('#leaderboard-card').hidden = false;
+    $('#leader-title').textContent = 'Sales rep leaderboard';
+    leaderboard($('#leaderboard'), state.data.reps);
+  } else {
+    $('#leader-title').textContent = 'Your best accounts this period';
+    const best = state.data.customers.filter((c) => c.sales > 0).slice(0, 5).map((c) => ({ name: c.name, sales: c.sales, margin: c.margin }));
+    leaderboard($('#leaderboard'), best);
+  }
+
+  // At risk
+  const risk = state.data.customers.filter((c) => c.atRisk).sort((a, b) => b.avgMonthly - a.avgMonthly);
+  $('#risk-hint').textContent = `regular buyers with no order in ${state.data.kpi.atRiskDays}+ days`;
+  table($('#risk-table'), 'risk', [
+    { key: 'name', label: 'Account', cls: 'name' },
+    { key: 'avgMonthly', label: 'Avg / month', num: true, render: (r) => money(r.avgMonthly) },
+    { key: 'lastOrder', label: 'Last order', render: (r) => `${fmtDate(r.lastOrder)} <span class="chip warn">${daysAgo(r.lastOrder)}d</span>` },
+  ], risk, { limit: 6, onRow: (r) => openCustomer(r.id), empty: 'No regular accounts have gone quiet. 🎉' });
+
+  accountsTable($('#overview-accounts'), 'ov-accts', state.data.customers.filter((c) => c.sales > 0), 10);
+}
+
+function leaderboard(el, rows) {
+  if (!rows.length) { el.innerHTML = '<div class="empty">No sales in this period yet.</div>'; return; }
+  const max = Math.max(...rows.map((r) => r.sales), 1);
+  el.innerHTML = rows.slice(0, 6).map((r, i) => `
+    <div class="leader-row">
+      <div class="leader-rank">${i + 1}</div>
+      <div><div class="leader-name">${esc(r.name)}</div><div class="leader-track"><div class="leader-fill" style="width:${(r.sales / max) * 100}%"></div></div></div>
+      <div class="leader-val tabnum">${money(r.sales)}<small>${pct(r.margin)} margin</small></div>
+    </div>`).join('');
+}
+
+function accountsTable(el, id, rows, limit) {
+  const isCompany = state.data.scope.isCompany;
+  const maxSales = Math.max(...rows.map((r) => r.sales), 1);
+  const cols = [
+    { key: 'name', label: 'Account', cls: 'name', render: (r) => `${esc(r.name)}${r.atRisk ? ' <span class="chip warn" title="No recent orders">at risk</span>' : ''}` },
+    ...(isCompany ? [{ key: 'rep', label: 'Rep', render: (r) => `<span class="muted">${esc(r.rep || '—')}</span>` }] : []),
+    { key: 'sales', label: 'Sales', num: true, render: (r) => `<div class="bar-cell"><span>${money(r.sales)}</span><span class="bar" style="width:${Math.max(2, (r.sales / maxSales) * 60)}px"></span></div>` },
+    { key: 'gp', label: 'Gross profit', num: true, render: (r) => money(r.gp) },
+    { key: 'margin', label: 'Margin', num: true, render: (r) => marginPill(r.margin) },
+    { key: 'invoices', label: 'Invoices', num: true },
+    { key: 'avgMonthly', label: 'Avg monthly', num: true, render: (r) => money(r.avgMonthly) },
+    { key: 'lastOrder', label: 'Last order', render: (r) => `<span class="muted">${fmtDate(r.lastOrder)}</span>` },
+    { key: 'ar', label: 'Open A/R', num: true, render: (r) => (r.ar > 0 ? money(r.ar) : '<span class="muted">—</span>') },
+  ];
+  table(el, id, cols, rows, { limit, onRow: (r) => openCustomer(r.id), empty: 'No accounts match.' });
+}
+
+// ---- Accounts
+function renderAccounts() {
+  const c = state.data.customers;
+  const active = c.filter((x) => x.sales > 0);
+  const totalAvg = c.reduce((a, x) => a + x.avgMonthly, 0);
+  $('#accounts-kpis').innerHTML = [
+    tile({ label: 'Total accounts', value: c.length.toLocaleString(), meta: 'every account with an invoice on record', accent: '--series-1', iconName: 'accounts' }),
+    tile({ label: 'Bought this period', value: active.length.toLocaleString(), meta: `${pct(c.length ? (active.length / c.length) * 100 : null, 0)} of accounts`, accent: '--series-3', iconName: 'receipt' }),
+    tile({ label: 'Avg monthly sales (all accounts)', value: money(totalAvg), meta: 'trailing 12 months', accent: '--series-7', iconName: 'dollar' }),
+    tile({ label: 'At-risk accounts', value: c.filter((x) => x.atRisk).length.toLocaleString(), meta: `no order in ${state.data.kpi.atRiskDays}+ days`, accent: '--series-8', iconName: 'alert' }),
+  ].join('');
+  const q = $('#acct-search').value.trim().toLowerCase();
+  const f = $('#acct-filter').value;
+  const rows = c.filter((x) => (!q || x.name.toLowerCase().includes(q) || (x.rep || '').toLowerCase().includes(q))
+    && (f === 'all' || (f === 'active' && x.sales > 0) || (f === 'inactive' && x.sales <= 0) || (f === 'risk' && x.atRisk)));
+  accountsTable($('#accounts-table'), 'accts', rows);
+}
+
+// ---- Profitability
+function renderProfit() {
+  const { kpi, prev, trend, costCoverage: cov, scope } = state.data;
+  $('#profit-kpis').innerHTML = [
+    tile({ label: 'Sales (excl. tax)', value: money(kpi.sales), meta: delta(kpi.sales, prev.sales), accent: '--series-1' }),
+    tile({ label: 'PO cost', value: money(kpi.cost), meta: 'purchase orders tied to these invoices', accent: '--series-2', iconName: 'orders' }),
+    tile({ label: 'Gross profit', value: money(kpi.gp), meta: delta(kpi.gp, prev.gp), accent: '--series-3', iconName: 'profit' }),
+    tile({ label: 'Gross margin', value: pct(kpi.margin), meta: delta(kpi.margin, prev.margin, { isPct: true }), accent: '--series-6', iconName: 'pie' }),
+  ].join('');
+
+  makeChart('chart-margin', {
+    type: 'line',
+    data: { labels: trend.map((x) => x.label), datasets: [{ label: 'Gross margin', data: trend.map((x) => (x.margin === null ? null : Number(x.margin.toFixed(1)))), borderColor: css('--series-3'), backgroundColor: 'rgba(0,168,136,0.12)', fill: true, borderWidth: 2, tension: 0.3, pointRadius: 4, pointHoverRadius: 6, pointBackgroundColor: css('--series-3'), pointBorderColor: css('--surface-1'), pointBorderWidth: 2, spanGaps: true }] },
+    options: {
+      maintainAspectRatio: false, interaction: { mode: 'index', intersect: false },
+      scales: { x: catAxis, y: { grid: { color: css('--grid') }, border: { display: false }, ticks: { callback: (v) => `${v}%` }, beginAtZero: true } },
+      plugins: { tooltip: { callbacks: { label: (c) => ` Margin: ${c.raw}% · GP ${money(trend[c.dataIndex].gp)}` } } },
+    },
+  });
+
+  const totalSales = cov.po.sales + cov.inventory.sales + cov.none.sales || 1;
+  const row = (label, o, color, note) => `
+    <div style="margin-bottom:14px">
+      <div style="display:flex;justify-content:space-between;font-size:13px"><span><i class="sw" style="display:inline-block;width:10px;height:10px;border-radius:3px;background:var(${color});margin-right:6px"></i><b>${label}</b></span><span class="tabnum">${o.count} inv · ${money(o.sales)}</span></div>
+      <div class="leader-track"><div class="leader-fill" style="background:var(${color});width:${(o.sales / totalSales) * 100}%"></div></div>
+      <div class="muted" style="font-size:12px;margin-top:4px">${note}</div>
+    </div>`;
+  $('#coverage').innerHTML = row('Linked purchase orders', cov.po, '--series-1', 'POs whose reference # names the invoice\'s sales order')
+    + row('Inventory cost (no PO)', cov.inventory, '--series-4', 'shipped from stock; uses Zoho\'s item cost')
+    + row('No cost found', cov.none, '--series-8', 'counted as 100% margin, so check these');
+
+  const q = ($('#inv-search').value || '').trim().toLowerCase();
+  const invs = state.data.invoices.filter((i) => !q || [i.number, i.customer, i.rep, ...(i.po_numbers || []), ...(i.so_numbers || [])].join(' ').toLowerCase().includes(q));
+  const src = { po: '<span class="chip info">PO</span>', inventory: '<span class="chip warn">Stock</span>', none: '<span class="chip bad">None</span>' };
+  table($('#invoice-table'), 'invs', [
+    { key: 'number', label: 'Invoice', cls: 'name' },
+    { key: 'date', label: 'Date', render: (r) => `<span class="muted">${fmtDate(r.date)}</span>` },
+    { key: 'customer', label: 'Account', render: (r) => esc(r.customer) },
+    ...(scope.isCompany ? [{ key: 'rep', label: 'Rep', render: (r) => `<span class="muted">${esc(r.rep || '—')}</span>` }] : []),
+    { key: 'sales', label: 'Sales', num: true, render: (r) => money2(r.sales) },
+    { key: 'cost', label: 'Cost', num: true, render: (r) => money2(r.cost) },
+    { key: 'gp', label: 'Gross profit', num: true, render: (r) => money2(r.gp) },
+    { key: 'margin', label: 'Margin', num: true, render: (r) => marginPill(r.margin) },
+    { key: 'cost_source', label: 'Cost from', render: (r) => src[r.cost_source] },
+    { key: 'po_numbers', label: 'POs', render: (r) => `<span class="muted">${esc((r.po_numbers || []).join(', ') || '—')}</span>`, sort: (r) => (r.po_numbers || []).join() },
+  ], invs, { onRow: (r) => openCustomer(r.customer_id) });
+
+  const unlinked = state.data.unlinkedPOs;
+  $('#unlinked-card').hidden = !scope.isCompany;
+  if (scope.isCompany) {
+    $('#unlinked-hint').textContent = `${money(state.data.unlinkedPOTotal)} this period · stock buys or POs missing an SO # in the reference field`;
+    table($('#unlinked-table'), 'unlinked', [
+      { key: 'number', label: 'PO', cls: 'name' },
+      { key: 'date', label: 'Date', render: (r) => fmtDate(r.date) },
+      { key: 'vendor_name', label: 'Vendor' },
+      { key: 'reference_number', label: 'Reference', render: (r) => `<span class="muted">${esc(r.reference_number || '—')}</span>` },
+      { key: 'status', label: 'Status', render: (r) => `<span class="chip">${esc(r.status)}</span>` },
+      { key: 'total', label: 'Total', num: true, render: (r) => money2(r.total) },
+    ], unlinked || [], { limit: 25, empty: 'Every PO this period is tied to a sales order.' });
+  }
+}
+
+// ---- Shipping
+function renderShipping() {
+  const { kpi, prev, trend, scope, shippingExpenses } = state.data;
+  $('#shipping-kpis').innerHTML = [
+    scope.isCompany
+      ? tile({ label: 'Total shipping & postage', value: money(kpi.shippingCompany), meta: `${delta(kpi.shipping, prev.shipping, { invert: true })} <span>vs ${state.data.period.compareLabel}</span>`, accent: '--series-2', iconName: 'shipping' })
+      : tile({ label: 'Your shipping allocation', value: money(kpi.shipping), meta: `${pct(kpi.shippingShare * 100)} share of company shipping`, accent: '--series-2', iconName: 'shipping' }),
+    tile({ label: 'Shipping as % of sales', value: pct(kpi.sales ? (kpi.shipping / kpi.sales) * 100 : null), meta: 'lower is better', accent: '--series-4', iconName: 'pie' }),
+    tile({ label: 'Shipping billed to customers', value: money(kpi.shippingBilled), meta: 'shipping charges on invoices', accent: '--series-3', iconName: 'receipt' }),
+    tile({ label: 'Profit after shipping', value: money(kpi.netAfterShipping), meta: delta(kpi.netAfterShipping, prev.netAfterShipping), accent: '--series-7', iconName: 'profit' }),
+  ].join('');
+
+  $('#ship-chart-title').textContent = scope.isCompany ? 'Shipping & postage by month' : 'Your shipping allocation by month';
+  makeChart('chart-shipping', {
+    type: 'bar',
+    data: { labels: trend.map((x) => x.label), datasets: [{ label: scope.isCompany ? 'Shipping & postage' : 'Allocated shipping', data: trend.map((x) => x.shipping), ...barStyle(css('--series-2')) }] },
+    options: {
+      maintainAspectRatio: false, scales: { x: catAxis, y: moneyAxis() },
+      plugins: { tooltip: { callbacks: { label: (c) => ` ${c.dataset.label}: ${money(c.raw)} (${pct(trend[c.dataIndex].sales ? (c.raw / trend[c.dataIndex].sales) * 100 : null)} of sales)` } } },
+    },
+  });
+
+  $('#ship-explain').innerHTML = scope.isCompany
+    ? `<p><b>Company total</b> is the sum of expenses booked to the <b>Shipping &amp; postage</b> account(s) in Zoho Books for the period.</p>
+       <p>Each rep's <b>shipping allocation</b> is the company total × their share of company sales in the same period. Example this period: a rep with 40% of sales carries 40% of ${money(kpi.shippingCompany)} = ${money(kpi.shippingCompany * 0.4)}.</p>
+       <p>Because shipping expenses in Zoho aren't tied to individual orders, sales share is the fairest split. <b>Profit after shipping</b> = gross profit − shipping.</p>`
+    : `<p>Company shipping &amp; postage this period was <b>${money(kpi.shippingCompany)}</b>.</p>
+       <p>Your sales were <b>${pct(kpi.shippingShare * 100)}</b> of company sales, so your allocation is <b>${money(kpi.shippingCompany)} × ${pct(kpi.shippingShare * 100)} = ${money(kpi.shipping)}</b>.</p>
+       <p>Your <b>profit after shipping</b> is gross profit ${money(kpi.gp)} − ${money(kpi.shipping)} = <b>${money(kpi.netAfterShipping)}</b>.</p>`;
+
+  $('#ship-expenses-card').hidden = !scope.isCompany;
+  if (scope.isCompany) {
+    table($('#ship-table'), 'ship', [
+      { key: 'date', label: 'Date', render: (r) => fmtDate(r.date) },
+      { key: 'account_name', label: 'Account' },
+      { key: 'vendor_name', label: 'Vendor', render: (r) => `<span class="muted">${esc(r.vendor_name || '—')}</span>` },
+      { key: 'description', label: 'Description', render: (r) => `<span class="muted">${esc(r.description || '—')}</span>` },
+      { key: 'amount', label: 'Amount', num: true, render: (r) => money2(r.amount) },
+    ], shippingExpenses, { empty: 'No shipping expenses booked in this period.' });
+  }
+}
+
+// ---- Orders & A/R
+function renderOrders() {
+  const { kpi, openOrders, receivables, scope } = state.data;
+  $('#orders-kpis').innerHTML = [
+    tile({ label: 'Open order backlog', value: money(kpi.backlog), meta: `${kpi.backlogCount} sales orders to invoice`, accent: '--series-4', iconName: 'orders' }),
+    tile({ label: 'Draft invoices', value: money(kpi.draftValue), meta: `${kpi.draftCount} drafts not yet sent · not counted in sales`, accent: '--series-7', iconName: 'draft' }),
+    tile({ label: 'A/R outstanding', value: money(kpi.arOutstanding), meta: 'all open invoices', accent: '--series-1', iconName: 'clock' }),
+    tile({ label: 'Overdue', value: money(kpi.arOverdue), meta: `${kpi.overdueCount} invoices past due`, accent: '--series-8', iconName: 'alert' }),
+  ].join('');
+  table($('#orders-table'), 'orders', [
+    { key: 'number', label: 'SO', cls: 'name' },
+    { key: 'date', label: 'Date', render: (r) => `<span class="muted">${fmtDate(r.date)}</span>` },
+    { key: 'customer_name', label: 'Account' },
+    ...(scope.isCompany ? [{ key: 'salesperson_name', label: 'Rep', render: (r) => `<span class="muted">${esc(r.salesperson_name || '—')}</span>` }] : []),
+    { key: 'invoiced_status', label: 'Status', render: (r) => `<span class="chip ${r.invoiced_status === 'partially_invoiced' ? 'info' : ''}">${esc((r.invoiced_status || r.status).replace(/_/g, ' '))}</span>` },
+    { key: 'backlog', label: 'To invoice', num: true, render: (r) => money2(r.backlog) },
+  ], openOrders, { empty: 'No open sales orders.' });
+  table($('#overdue-table'), 'overdue', [
+    { key: 'number', label: 'Invoice', cls: 'name' },
+    { key: 'customer', label: 'Account' },
+    { key: 'due_date', label: 'Due', render: (r) => `${fmtDate(r.due_date)} <span class="chip bad">${daysAgo(r.due_date)}d late</span>` },
+    { key: 'balance', label: 'Balance', num: true, render: (r) => money2(r.balance) },
+  ], receivables, { onRow: (r) => openCustomer(r.customer_id), empty: 'Nothing overdue. 🎉' });
+}
+
+// ---- Reps (admin)
+function renderReps() {
+  const reps = state.data.reps || [];
+  makeChart('chart-reps', {
+    type: 'bar',
+    data: { labels: reps.map((r) => r.name), datasets: [
+      { label: 'Sales', data: reps.map((r) => r.sales), ...barStyle(css('--series-1')), maxBarThickness: 34 },
+      { label: 'Gross profit', data: reps.map((r) => r.gp), ...barStyle(css('--series-3')), maxBarThickness: 34 },
+    ] },
+    options: { maintainAspectRatio: false, interaction: { mode: 'index', intersect: false }, scales: { x: catAxis, y: moneyAxis() }, plugins: { tooltip: { callbacks: { label: (c) => ` ${c.dataset.label}: ${money(c.raw)}` } } } },
+  });
+  leaderboard($('#reps-leader'), reps);
+  table($('#reps-table'), 'reps', [
+    { key: 'name', label: 'Rep', cls: 'name' },
+    { key: 'sales', label: 'Sales', num: true, render: (r) => money(r.sales) },
+    { key: 'share', label: 'Share', num: true, render: (r) => pct(r.share) },
+    { key: 'gp', label: 'Gross profit', num: true, render: (r) => money(r.gp) },
+    { key: 'margin', label: 'Margin', num: true, render: (r) => marginPill(r.margin) },
+    { key: 'shipping', label: 'Shipping alloc.', num: true, render: (r) => money(r.shipping) },
+    { key: 'netAfterShipping', label: 'Profit after ship.', num: true, render: (r) => money(r.netAfterShipping) },
+    { key: 'invoices', label: 'Invoices', num: true },
+    { key: 'customers', label: 'Accounts', num: true },
+    { key: 'avgInvoice', label: 'Avg invoice', num: true, render: (r) => money(r.avgInvoice) },
+  ], reps, {
+    onRow: (r) => {
+      const rep = state.me.reps.find((x) => x.name.trim().toLowerCase() === r.name.trim().toLowerCase());
+      if (rep) { state.rep = rep.key; $('#rep-picker').value = rep.key; go('overview'); load(); }
+    },
+  });
+}
+
+// ------------------------------------------------------------------ customer drawer
+async function openCustomer(id) {
+  $('#drawer-body').innerHTML = '<div class="spinner" style="margin-top:80px"></div>';
+  $('#drawer').classList.add('open'); $('#drawer-backdrop').classList.add('open');
+  $('#drawer').setAttribute('aria-hidden', 'false');
+  const qs = state.rep !== 'all' ? `?rep=${encodeURIComponent(state.rep)}` : '';
+  let d;
+  try { d = await api(`/api/customers/${encodeURIComponent(id)}${qs}`); } catch (e) { $('#drawer-body').innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+  const c = state.data.customers.find((x) => x.id === id) || {};
+  $('#drawer-body').innerHTML = `
+    <h2>${esc(d.name)}</h2>
+    <div class="muted" style="margin-bottom:16px">${c.rep ? `Rep: ${esc(c.rep)} · ` : ''}Customer since ${fmtDate(d.invoices[d.invoices.length - 1].date)}</div>
+    <div class="kpis">
+      ${tile({ label: 'Sales this period', value: money(c.sales || 0), meta: marginPill(c.margin), accent: '--series-1' })}
+      ${tile({ label: 'Avg monthly (12 mo)', value: money(c.avgMonthly || 0), meta: `${money(c.t12 || 0)} trailing 12 months`, accent: '--series-7', iconName: 'pie' })}
+      ${tile({ label: 'Lifetime gross profit', value: money(d.lifetime.gp), meta: `${money(d.lifetime.sales)} sales · ${pct(d.lifetime.margin)}`, accent: '--series-3', iconName: 'profit' })}
+      ${tile({ label: 'Open A/R', value: money(c.ar || 0), meta: `last order ${fmtDate(c.lastOrder)}`, accent: '--series-8', iconName: 'clock' })}
+    </div>
+    <div class="card" style="margin-bottom:14px">
+      <div class="card-head"><h2>Last 12 months</h2><div class="right legend"><span><i class="sw" style="background:var(--series-1)"></i>Sales</span><span><i class="sw" style="background:var(--series-3)"></i>Gross profit</span></div></div>
+      <div class="chart-box short"><canvas id="chart-customer"></canvas></div>
+    </div>
+    <div class="card"><div class="card-head"><h2>Invoices</h2></div><div class="table-wrap" id="cust-invoices"></div></div>`;
+  makeChart('chart-customer', {
+    type: 'bar',
+    data: { labels: d.trend.map((x) => x.label), datasets: [
+      { label: 'Sales', data: d.trend.map((x) => x.sales), ...barStyle(css('--series-1')) },
+      { label: 'Gross profit', data: d.trend.map((x) => x.gp), ...barStyle(css('--series-3')) },
+    ] },
+    options: { maintainAspectRatio: false, interaction: { mode: 'index', intersect: false }, scales: { x: catAxis, y: moneyAxis() }, plugins: { tooltip: { callbacks: { label: (x) => ` ${x.dataset.label}: ${money(x.raw)}` } } } },
+  });
+  table($('#cust-invoices'), 'cust-inv', [
+    { key: 'number', label: 'Invoice', cls: 'name' },
+    { key: 'date', label: 'Date', render: (r) => fmtDate(r.date) },
+    { key: 'sales', label: 'Sales', num: true, render: (r) => money2(r.sales) },
+    { key: 'gp', label: 'GP', num: true, render: (r) => money2(r.gp) },
+    { key: 'margin', label: 'Margin', num: true, render: (r) => marginPill(r.margin) },
+    { key: 'status', label: 'Status', render: (r) => `<span class="chip ${r.status === 'paid' ? 'good' : r.status === 'overdue' ? 'bad' : ''}">${esc(r.status)}</span>` },
+  ], d.invoices, { limit: 60 });
+}
+
+function closeDrawer() {
+  $('#drawer').classList.remove('open'); $('#drawer-backdrop').classList.remove('open');
+  $('#drawer').setAttribute('aria-hidden', 'true');
+}
+
+// ------------------------------------------------------------------ data loading
+async function load() {
+  const qs = new URLSearchParams({ period: state.period, rep: state.rep });
+  if (state.period === 'custom') { qs.set('start', state.customStart); qs.set('end', state.customEnd); }
+  document.body.style.cursor = 'progress';
+  try {
+    state.data = await api(`/api/dashboard?${qs}`);
+    state.lastSync = state.data.lastSync;
+    headerSub(); renderBanners(); renderSync(state.data.sync); renderSection();
+  } finally {
+    document.body.style.cursor = '';
+    $('#loading').style.display = 'none';
+  }
+}
+
+async function pollSync() {
+  try {
+    const s = await api('/api/sync');
+    renderSync(s);
+    // Reload automatically when fresh Zoho data lands (or periodically during the first sync).
+    if ((s.lastSync && s.lastSync !== state.lastSync) || (s.state === 'syncing' && !state.lastSync)) load();
+  } catch (_) { /* ignore */ }
+}
+
+async function init() {
+  chartDefaults();
+  state.me = await api('/api/me');
+  const u = state.me.user;
+  $('#user-name').textContent = u.name;
+  $('#user-role').textContent = u.role === 'admin' ? 'Sales · full business' : `Sales rep · ${u.salesperson_name || ''}`;
+  $('#avatar').textContent = u.name.split(/\s+/).map((p) => p[0]).join('').slice(0, 2).toUpperCase();
+  renderPeriodPicker(); renderRepPicker(); go(state.section);
+
+  $('#rep-picker').addEventListener('change', (e) => { state.rep = e.target.value; load(); });
+  $('#custom-apply').addEventListener('click', () => {
+    state.customStart = $('#custom-start').value; state.customEnd = $('#custom-end').value;
+    if (state.customStart && state.customEnd) load();
+  });
+  $('#logout').addEventListener('click', async () => { await fetch('/api/logout', { method: 'POST' }); location.href = '/login'; });
+  $('#menu-btn').addEventListener('click', () => $('#sidebar').classList.toggle('open'));
+  $('#acct-search').addEventListener('input', renderAccounts);
+  $('#acct-filter').addEventListener('change', renderAccounts);
+  $('#inv-search').addEventListener('input', renderProfit);
+  $('#drawer-close').addEventListener('click', closeDrawer);
+  $('#drawer-backdrop').addEventListener('click', closeDrawer);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeDrawer(); });
+  document.querySelectorAll('[data-goto]').forEach((b) => b.addEventListener('click', () => go(b.dataset.goto)));
+
+  if (state.period === 'custom') state.period = 'this_month';
+  renderPeriodPicker();
+  await load();
+  setInterval(pollSync, 30000);
+}
+
+init().catch((e) => { if (e.message !== 'signed out') { $('#loading').innerHTML = `<div class="empty">Couldn't load the dashboard: ${esc(e.message)}</div>`; } });
