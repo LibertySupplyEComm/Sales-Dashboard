@@ -6,6 +6,7 @@
  * and item costs) are only re-fetched when an invoice has changed.
  */
 const config = require('./config');
+const { lineKey, poQuery, candidates, compactPO } = require('./cost-trace');
 
 const SO_NUMBER_RE = /SO-\d+/gi;
 const num = (v) => (v === '' || v === null || v === undefined ? 0 : Number(v) || 0);
@@ -40,12 +41,18 @@ function normalizeInvoice(d) {
     if (!salesorders.some((s) => s.number === n)) salesorders.push({ number: n, sub_total: 0 });
   }
 
-  // Zoho's inventory cost for the lines (used only when no PO is linked).
+  // Zoho's inventory cost for the lines (used only when no PO is linked), and the lines
+  // themselves so unlinked invoices can be costed from each product's last purchase.
   let inventoryCost = 0;
+  const lines = [];
   for (const li of d.line_items || []) {
     const qty = num(li.quantity);
     const unitCost = num(li.purchase_price);
     inventoryCost += qty * unitCost;
+    lines.push({
+      item_id: li.item_id ? String(li.item_id) : '', name: li.name || '', desc: li.description || '',
+      qty, rate: num(li.bcy_rate ?? li.rate), pp: unitCost,
+    });
   }
 
   return {
@@ -67,6 +74,7 @@ function normalizeInvoice(d) {
     balance: num(d.balance),
     salesorders,
     inventory_cost: r2(inventoryCost),
+    lines,
     modified: d.last_modified_time || '',
   };
 }
@@ -113,6 +121,17 @@ function normalizeExpense(e) {
   };
 }
 
+/**
+ * Invoices that no purchase order covers: billed (not draft/void) and not on a sales order
+ * that a PO references. These get costed from each product's last purchase.
+ */
+function needsCostTrace(data) {
+  const poSOs = new Set(Object.values(data.purchaseorders).filter((p) => p.status !== 'cancelled').flatMap((p) => p.so_numbers || []));
+  return Object.values(data.invoices)
+    .filter((i) => i.status !== 'void' && i.status !== 'draft' && !(i.salesorders || []).some((s) => poSOs.has(s.number)))
+    .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0)); // newest first
+}
+
 // ---------------------------------------------------------------- store
 
 class Store {
@@ -124,7 +143,10 @@ class Store {
   }
 
   empty() {
-    return { invoices: {}, salesorders: {}, purchaseorders: {}, expenses: {}, lastSync: null, syncStartDate: null, partial: null };
+    return {
+      invoices: {}, salesorders: {}, purchaseorders: {}, expenses: {}, costTrace: { items: {}, pos: {} },
+      lastSync: null, syncStartDate: null, partial: null,
+    };
   }
 
   async load() {
@@ -175,6 +197,82 @@ class Syncer {
         .finally(() => { this.running = null; });
     }
     return this.running;
+  }
+
+  /**
+   * Look up the last purchase of each product on invoices no PO covers (see cost-trace.js).
+   * Only asks Zoho about a product again once it has sold since the last check.
+   * @returns lookups left for the next run (out of time)
+   */
+  async traceCosts() {
+    const { zoho, store } = this;
+    const d = store.data;
+    d.costTrace = d.costTrace || { items: {}, pos: {} };
+    const ct = d.costTrace;
+    const invs = needsCostTrace(d);
+    const out = () => Date.now() > this.deadline;
+    let left = 0;
+
+    // 1. Line items for invoices cached before lines were stored.
+    const missing = invs.filter((i) => !i.lines);
+    for (const [k, inv] of missing.entries()) {
+      if (out()) { left += missing.length - k; break; }
+      this.set('Reading invoice lines for cost lookup', { done: k, total: missing.length });
+      const body = await zoho.get(`/invoices/${inv.id}`);
+      d.invoices[inv.id] = normalizeInvoice(body.invoice);
+    }
+
+    // 2. Purchase history for each product (newest sale date decides if we must re-check).
+    const want = new Map();
+    for (const inv of invs) {
+      for (const line of (d.invoices[inv.id].lines || [])) {
+        const key = lineKey(line);
+        if (!key) continue;
+        const w = want.get(key);
+        if (!w || inv.date > w.lastSold) want.set(key, { line, lastSold: inv.date });
+      }
+    }
+    const today = new Date().toISOString().slice(0, 10);
+    const toCheck = [...want.entries()].filter(([key, w]) => !ct.items[key] || ct.items[key].checked <= w.lastSold);
+    for (const [k, [key, w]] of toCheck.entries()) {
+      if (out()) { left += toCheck.length - k; break; }
+      this.set('Looking up last purchase costs', { done: k, total: toCheck.length });
+      let rows = [];
+      try {
+        const body = await zoho.get('/purchaseorders', { ...poQuery(w.line), sort_column: 'date', sort_order: 'D', per_page: 200 });
+        rows = body.purchaseorders || [];
+      } catch (err) {
+        console.warn(`[sync] purchase lookup failed for ${key}: ${err.message}`);
+        continue; // try again next run
+      }
+      ct.items[key] = {
+        checked: today,
+        pos: rows.filter((p) => !['draft', 'cancelled', 'rejected'].includes(p.status))
+          .map((p) => ({ id: String(p.purchaseorder_id), number: p.purchaseorder_number, date: p.date })),
+      };
+    }
+
+    // 3. Details of the PO each line would use (its line rates).
+    const needPOs = new Set();
+    for (const inv of invs) {
+      for (const line of (d.invoices[inv.id].lines || [])) {
+        const hist = ct.items[lineKey(line)];
+        const first = hist && candidates(hist.pos, inv.date)[0];
+        if (first && !ct.pos[first.id]) needPOs.add(first.id);
+      }
+    }
+    const poIds = [...needPOs];
+    for (const [k, id] of poIds.entries()) {
+      if (out()) { left += poIds.length - k; break; }
+      this.set('Reading purchase order prices', { done: k, total: poIds.length });
+      try {
+        const body = await zoho.get(`/purchaseorders/${id}`);
+        ct.pos[id] = compactPO(body.purchase_order || body.purchaseorder);
+      } catch (err) {
+        console.warn(`[sync] PO ${id} lookup failed: ${err.message}`);
+      }
+    }
+    return left;
   }
 
   set(message, progress = null) {
@@ -240,23 +338,25 @@ class Syncer {
     }
     store.data.expenses = expenses;
 
+    const costsLeft = await this.traceCosts();
+
     const remaining = toFetch.length - done;
     store.data.syncStartDate = start;
     store.data.lastSync = new Date().toISOString();
-    store.data.partial = remaining > 0 ? { remaining, loaded: invList.length - remaining } : null;
+    store.data.partial = remaining > 0 || costsLeft > 0 ? { remaining, loaded: invList.length - remaining, costs: costsLeft } : null;
     await store.save();
 
     const secs = Math.round((Date.now() - t0) / 1000);
     const calls = zoho.requestCount - req0;
-    console.log(`[sync] done in ${secs}s, ${calls} API calls, ${done} invoice details refreshed${remaining ? `, ${remaining} left for the next run` : ''}`);
+    console.log(`[sync] done in ${secs}s, ${calls} API calls, ${done} invoice details refreshed${remaining ? `, ${remaining} left for the next run` : ''}${costsLeft ? `, ${costsLeft} cost lookups left` : ''}`);
     this.status = {
       state: 'idle',
-      message: remaining ? `Loaded ${invList.length - remaining} of ${invList.length} invoices` : `Synced ${invList.length} invoices`,
+      message: remaining || costsLeft ? `Loaded ${invList.length - remaining} of ${invList.length} invoices` : `Synced ${invList.length} invoices`,
       progress: null, lastError: null, lastSync: store.data.lastSync, partial: store.data.partial,
     };
   }
 }
 
 module.exports = {
-  Store, Syncer, normalizeInvoice, normalizeSalesOrder, normalizePurchaseOrder, normalizeExpense, soNumbersIn, addMonths,
+  Store, Syncer, needsCostTrace, normalizeInvoice, normalizeSalesOrder, normalizePurchaseOrder, normalizeExpense, soNumbersIn, addMonths,
 };

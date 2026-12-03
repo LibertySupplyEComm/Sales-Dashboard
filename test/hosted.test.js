@@ -77,7 +77,7 @@ test('sync with a time limit loads newest invoices first and resumes next run', 
   const s1 = new Syncer(zoho, store);
   s1.deadline = 0; // already out of time: loads nothing, but records what's left
   await s1.sync();
-  assert.deepEqual(store.data.partial, { remaining: 4, loaded: 0 });
+  assert.deepEqual(store.data.partial, { remaining: 4, loaded: 0, costs: 0 });
   // Allow two fetches by moving the deadline after the second one.
   const s2 = new Syncer(zoho, store, { deadline: Infinity });
   const origGet = zoho.get;

@@ -210,7 +210,7 @@ function renderSync(sync) {
   else if (sync.state === 'syncing') text = sync.progress ? `Syncing Zoho… ${sync.progress.done}/${sync.progress.total}` : 'Updating from Zoho…';
   else if (sync.state === 'error') text = 'Zoho sync error';
   else if (!sync.lastSync) text = 'Waiting for first Zoho sync';
-  else if (sync.partial) text = `Loading Zoho history… ${sync.partial.remaining} invoices to go`;
+  else if (sync.partial) text = sync.partial.remaining ? `Loading Zoho history… ${sync.partial.remaining} invoices to go` : 'Looking up product costs…';
   else { text = `Zoho data as of ${when(sync.lastSync)}`; if (stale) cls = 'error'; }
   pill.className = `sync-pill ${cls}`;
   $('#sync-text').textContent = text;
@@ -244,7 +244,11 @@ function renderBanners() {
       ? '<div class="banner warn">Zoho Books isn\'t connected yet. An admin can connect it from this page.</div>'
       : '<div class="banner warn">The first load from Zoho Books is running. It takes a few minutes; this page refreshes by itself when the data arrives.</div>');
   }
-  if (!state.me.demo && d.lastSync && sync.partial) b.push(`<div class="banner">Still loading older history from Zoho (${sync.partial.remaining} invoices to go). Recent months are complete; the rest fills in over the next hour or two.</div>`);
+  if (!state.me.demo && d.lastSync && sync.partial) {
+    b.push(sync.partial.remaining
+      ? `<div class="banner">Still loading older history from Zoho (${sync.partial.remaining} invoices to go). Recent months are complete; the rest fills in over the next hour or two.</div>`
+      : `<div class="banner">Looking up last paid costs for invoices with no PO (${sync.partial.costs} lookups to go). Margins on those invoices update as it finishes.</div>`);
+  }
   if (sync.state === 'error') b.push(`<div class="banner warn">The last Zoho update failed: ${esc(d.sync.lastError)}. Showing the most recent data we have.</div>`);
   $('#banners').innerHTML = b.join('');
   const form = $('#zoho-connect');
@@ -278,13 +282,13 @@ function renderOverview() {
   const cmp = `vs ${period.compareLabel}`;
   $('#overview-kpis').innerHTML = [
     tile({ hero: true, label: 'Total sales (excl. tax)', value: money(kpi.sales), meta: `${delta(kpi.sales, prev.sales)} <span>${cmp} (${money(prev.sales)})</span>`, accent: '--series-1', iconName: 'dollar' }),
-    tile({ label: 'Gross profit', value: money(kpi.gp), meta: `${delta(kpi.gp, prev.gp)} <span>sales − PO cost</span>`, accent: '--series-3', iconName: 'profit' }),
-    tile({ label: 'Gross margin', value: pct(kpi.margin), meta: `${delta(kpi.margin, prev.margin, { isPct: true })} <span>${cmp}</span>`, accent: '--series-6', iconName: 'pie' }),
+    tile({ label: 'Gross profit & margin', value: `${money(kpi.gp)} <span class="sub">${pct(kpi.margin)}</span>`, meta: `${delta(kpi.gp, prev.gp)} <span>GP</span> ${delta(kpi.margin, prev.margin, { isPct: true })} <span>margin</span>`, accent: '--series-3', iconName: 'profit', title: 'Sales minus cost (linked POs, or each product\'s last paid cost)' }),
     tile({ label: scope.isCompany ? 'Shipping & postage' : 'Shipping allocation', value: money(kpi.shipping), meta: scope.isCompany ? `${pct(kpi.sales ? (kpi.shipping / kpi.sales) * 100 : null)} of sales` : `${pct(kpi.shippingShare * 100)} of company ${money(kpi.shippingCompany)}`, accent: '--series-2', iconName: 'shipping' }),
     tile({ label: 'Profit after shipping', value: money(kpi.netAfterShipping), meta: `${delta(kpi.netAfterShipping, prev.netAfterShipping)} <span>GP − shipping</span>`, accent: '--series-7', iconName: 'profit' }),
     tile({ label: 'Invoices', value: kpi.invoices.toLocaleString(), meta: `${delta(kpi.invoices, prev.invoices)} <span>avg ${money(kpi.avgInvoice)}</span>`, accent: '--series-5', iconName: 'receipt' }),
     tile({ label: 'Active accounts', value: kpi.customers.toLocaleString(), meta: `of ${kpi.accounts} total · ${kpi.atRiskCount} at risk`, accent: '--series-3', iconName: 'accounts' }),
-    tile({ label: 'Open order backlog', value: money(kpi.backlog), meta: `${kpi.backlogCount} open sales orders`, accent: '--series-4', iconName: 'orders' }),
+    tile({ label: 'Open order backlog', value: money(kpi.backlog), meta: `${kpi.backlogCount} confirmed sales orders`, accent: '--series-4', iconName: 'orders' }),
+    tile({ label: 'Held invoices', value: money(kpi.draftValue), meta: `${kpi.draftCount} draft invoice${kpi.draftCount === 1 ? '' : 's'} · not billed yet`, accent: '--series-6', iconName: 'draft' }),
     tile({ label: 'A/R outstanding', value: money(kpi.arOutstanding), meta: kpi.arOverdue > 0 ? `<span class="chip bad">${icon('alert').replace('<svg', '<svg width="11" height="11"')} ${money(kpi.arOverdue)} overdue</span>` : '<span class="chip good">nothing overdue</span>', accent: '--series-8', iconName: 'clock' }),
   ].join('');
 
@@ -394,7 +398,7 @@ function renderProfit() {
   const { kpi, prev, trend, costCoverage: cov, scope } = state.data;
   $('#profit-kpis').innerHTML = [
     tile({ label: 'Sales (excl. tax)', value: money(kpi.sales), meta: delta(kpi.sales, prev.sales), accent: '--series-1' }),
-    tile({ label: 'PO cost', value: money(kpi.cost), meta: 'purchase orders tied to these invoices', accent: '--series-2', iconName: 'orders' }),
+    tile({ label: 'Cost of goods', value: money(kpi.cost), meta: 'linked POs, else last paid cost', accent: '--series-2', iconName: 'orders' }),
     tile({ label: 'Gross profit', value: money(kpi.gp), meta: delta(kpi.gp, prev.gp), accent: '--series-3', iconName: 'profit' }),
     tile({ label: 'Gross margin', value: pct(kpi.margin), meta: delta(kpi.margin, prev.margin, { isPct: true }), accent: '--series-6', iconName: 'pie' }),
   ].join('');
@@ -409,7 +413,8 @@ function renderProfit() {
     },
   });
 
-  const totalSales = cov.po.sales + cov.inventory.sales + cov.none.sales || 1;
+  const lastPaid = cov.last_paid || { count: 0, sales: 0 };
+  const totalSales = cov.po.sales + lastPaid.sales + cov.inventory.sales + cov.none.sales || 1;
   const row = (label, o, color, note) => `
     <div style="margin-bottom:14px">
       <div style="display:flex;justify-content:space-between;font-size:13px"><span><i class="sw" style="display:inline-block;width:10px;height:10px;border-radius:3px;background:var(${color});margin-right:6px"></i><b>${label}</b></span><span class="tabnum">${o.count} inv · ${money(o.sales)}</span></div>
@@ -417,12 +422,13 @@ function renderProfit() {
       <div class="muted" style="font-size:12px;margin-top:4px">${note}</div>
     </div>`;
   $('#coverage').innerHTML = row('Linked purchase orders', cov.po, '--series-1', 'POs whose reference # names the invoice\'s sales order')
-    + row('Inventory cost (no PO)', cov.inventory, '--series-4', 'shipped from stock; uses Zoho\'s item cost')
+    + row('Last paid cost (no PO)', lastPaid, '--series-3', 'each product\'s most recent PO price on or before the invoice date')
+    + row('Zoho item cost (no PO)', cov.inventory, '--series-4', 'no past purchase found; uses the cost on the Zoho item')
     + row('No cost found', cov.none, '--series-8', 'counted as 100% margin, so check these');
 
   const q = ($('#inv-search').value || '').trim().toLowerCase();
   const invs = state.data.invoices.filter((i) => !q || [i.number, i.customer, i.rep, ...(i.po_numbers || []), ...(i.so_numbers || [])].join(' ').toLowerCase().includes(q));
-  const src = { po: '<span class="chip info">PO</span>', inventory: '<span class="chip warn">Stock</span>', none: '<span class="chip bad">None</span>' };
+  const src = { po: '<span class="chip info">PO</span>', last_paid: '<span class="chip good" title="Last paid cost from the POs listed">Last paid</span>', inventory: '<span class="chip warn">Item cost</span>', none: '<span class="chip bad">None</span>' };
   table($('#invoice-table'), 'invs', [
     { key: 'number', label: 'Invoice', cls: 'name' },
     { key: 'date', label: 'Date', render: (r) => `<span class="muted">${fmtDate(r.date)}</span>` },
@@ -497,8 +503,8 @@ function renderShipping() {
 function renderOrders() {
   const { kpi, openOrders, receivables, scope } = state.data;
   $('#orders-kpis').innerHTML = [
-    tile({ label: 'Open order backlog', value: money(kpi.backlog), meta: `${kpi.backlogCount} sales orders to invoice`, accent: '--series-4', iconName: 'orders' }),
-    tile({ label: 'Draft invoices', value: money(kpi.draftValue), meta: `${kpi.draftCount} drafts not yet sent · not counted in sales`, accent: '--series-7', iconName: 'draft' }),
+    tile({ label: 'Open order backlog', value: money(kpi.backlog), meta: `${kpi.backlogCount} confirmed sales orders to invoice`, accent: '--series-4', iconName: 'orders' }),
+    tile({ label: 'Held invoices', value: money(kpi.draftValue), meta: `${kpi.draftCount} drafts not yet billed · not counted in sales`, accent: '--series-7', iconName: 'draft' }),
     tile({ label: 'A/R outstanding', value: money(kpi.arOutstanding), meta: 'all open invoices', accent: '--series-1', iconName: 'clock' }),
     tile({ label: 'Overdue', value: money(kpi.arOverdue), meta: `${kpi.overdueCount} invoices past due`, accent: '--series-8', iconName: 'alert' }),
   ].join('');

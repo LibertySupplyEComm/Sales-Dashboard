@@ -251,3 +251,4 @@ td.muted, .muted { color: var(--text-secondary); }
 .login-card .btn { width: 100%; margin-top: 20px; padding: 12px; }
 .login-error { color: var(--critical-text); font-size: 13px; min-height: 18px; margin-top: 12px; }
 .demo-hint { margin-top: 18px; font-size: 12px; color: var(--text-secondary); border-top: 1px solid var(--border); padding-top: 14px; }
+.kpi .value .sub { font-size: 0.6em; font-weight: 600; color: var(--text-secondary); margin-left: 6px; letter-spacing: 0; }

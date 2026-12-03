@@ -67,3 +67,30 @@ test('full sync then incremental sync only refetches changed invoices', async ()
   assert.strictEqual(rob.kpi.shipping, 38.25);
   assert.strictEqual(rob.kpi.draftCount, 1);
 });
+
+test('invoices no PO covers get their products\' purchase history, only re-checked after a new sale', async () => {
+  const calls = [];
+  const zoho = {
+    requestCount: 0,
+    async get(p, q = {}) {
+      calls.push([p, q]);
+      if (p === '/purchaseorders') return { purchaseorders: [{ purchaseorder_id: 'p9', purchaseorder_number: 'PO-9', date: '2026-11-01', status: 'billed' }, { purchaseorder_id: 'p8', purchaseorder_number: 'PO-8', date: '2026-10-01', status: 'draft' }] };
+      if (p === '/purchaseorders/p9') return { purchaseorder: { purchaseorder_number: 'PO-9', date: '2026-11-01', line_items: [{ item_id: 'i1', name: 'Widget', rate: 7 }] } };
+      throw new Error(`unexpected ${p}`);
+    },
+  };
+  const st = new Store();
+  st.data.invoices = { x: { id: 'x', date: '2026-12-01', status: 'sent', salesorders: [], lines: [{ item_id: 'i1', name: 'Widget', desc: '', qty: 3, pp: 0 }] } };
+  const syncer = new Syncer(zoho, st);
+  assert.strictEqual(await syncer.traceCosts(), 0);
+  assert.deepStrictEqual(calls.map((c) => c[0]), ['/purchaseorders', '/purchaseorders/p9']);
+  assert.strictEqual(calls[0][1].item_id, 'i1');
+  assert.deepStrictEqual(st.data.costTrace.items['id:i1'].pos.map((p) => p.id), ['p9']); // draft PO ignored
+  calls.length = 0;
+  await syncer.traceCosts();
+  assert.strictEqual(calls.length, 0); // nothing new sold, nothing to ask
+  st.version++;
+  const m = metrics.buildModel(st);
+  assert.strictEqual(m.invoices[0].cost, 21);
+  assert.strictEqual(m.invoices[0].cost_source, 'last_paid');
+});

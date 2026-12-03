@@ -20,11 +20,12 @@ Every page opens on **This Month** and can be switched to Last Month, This Quart
 
 ## How the numbers are calculated
 
-* **Sales (excl. tax)** = invoice total − sales tax. Void invoices are never counted. Draft invoices are shown separately and aren't counted (set `INCLUDE_DRAFT_INVOICES=true` to count them).
+* **Sales (excl. tax)** = invoice total − sales tax. Void invoices are never counted. Draft invoices are shown separately as **Held invoices** and aren't counted (set `INCLUDE_DRAFT_INVOICES=true` to count them).
 * **Gross profit** = sales excl. tax − the **purchase orders tied to it**. A PO is tied to a sale through the SO numbers in the PO's **Reference #** (e.g. `SO-00683 / SO-00710 / SO-00711`), and invoices are tied to their sales order by Zoho.
   * A PO that covers several sales orders is split across them by SO value.
   * If a sales order is invoiced in parts, each invoice gets its proportional share of the PO cost.
-  * If no PO is tied to an invoice (shipped from stock), Zoho's inventory cost for those items is used. The Profitability page shows how many invoices used each cost source, and lists POs with no SO # in the reference so they can be fixed in Zoho.
+  * If no PO is tied to an invoice (shipped from stock, web orders), each product's **last paid cost** is used: the rate on the most recent purchase order for that item dated on or before the invoice (or the first one after, if it was sold before it was bought). Lines typed in without a Zoho item are matched to PO lines by description. Lines with no purchase found use the cost on the Zoho item. The Profitability page shows how many invoices used each cost source, and lists POs with no SO # in the reference so they can be fixed in Zoho.
+* **Open order backlog** = confirmed sales orders (not draft or pending approval) minus what's already been invoiced on them.
 * **Shipping & postage (company)** = expenses booked to the `Shipping & postage` / `Postage` expense accounts.
 * **Shipping allocation (rep)** = company shipping & postage × the rep's share of company sales for the same period. Zoho's shipping expenses are weekly lump sums that aren't tied to orders, so sales share is the fair split.
 * **Average monthly sales** = the account's last 12 months of sales ÷ 12 (or ÷ the months since their first order, if they're newer than that).

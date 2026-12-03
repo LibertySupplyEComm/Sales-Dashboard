@@ -101,3 +101,54 @@ test('period presets', () => {
   assert.deepStrictEqual(r('ytd'), ['2026-01-01', '2026-12-03', '2025-01-01', '2025-12-03']);
   assert.deepStrictEqual(r('last_year'), ['2025-01-01', '2025-12-31', '2024-01-01', '2024-12-31']);
 });
+
+test('invoices with no PO use the last paid cost: newest PO on/before the invoice date, else the next one after', () => {
+  const trace = {
+    items: {
+      'id:i1': { checked: '2026-12-01', pos: [{ id: 'p3', number: 'PO-3', date: '2026-12-10' }, { id: 'p2', number: 'PO-2', date: '2026-11-15' }, { id: 'p1', number: 'PO-1', date: '2026-10-01' }] },
+      'd:intertape duct tape 2in': { checked: '2026-12-01', pos: [{ id: 'p4', number: 'PO-4', date: '2026-12-20' }] },
+    },
+    pos: {
+      p1: { number: 'PO-1', date: '2026-10-01', lines: [{ item_id: 'i1', desc: 'Widget', rate: 9 }] },
+      p2: { number: 'PO-2', date: '2026-11-15', lines: [{ item_id: 'i1', desc: 'Widget', rate: 10 }] },
+      p3: { number: 'PO-3', date: '2026-12-10', lines: [{ item_id: 'i1', desc: 'Widget', rate: 12 }] },
+      p4: { number: 'PO-4', date: '2026-12-20', lines: [{ item_id: '', desc: 'Intertape Duct Tape 2in x 55yd', rate: 3 }] },
+    },
+  };
+  const s = store({
+    costTrace: trace,
+    invoices: {
+      a: inv({ id: 'a', date: '2026-12-01', customer_id: 'c', customer_name: 'C', sales: 100, inventory_cost: 70,
+        lines: [{ item_id: 'i1', qty: 4, pp: 15 }, { item_id: 'i9', qty: 1, pp: 5 }] }),
+      b: inv({ id: 'b', date: '2026-12-02', customer_id: 'c', customer_name: 'C', sales: 50,
+        lines: [{ item_id: '', name: '', desc: 'Intertape  Duct Tape 2in', qty: 10, pp: 0 }] }),
+      c: inv({ id: 'c', date: '2026-12-02', customer_id: 'c', customer_name: 'C', sales: 50, inventory_cost: 20, lines: [{ item_id: 'zz', qty: 1, pp: 20 }] }),
+    },
+  });
+  const m = metrics.buildModel(s);
+  const by = Object.fromEntries(m.invoices.map((i) => [i.id, i]));
+  assert.strictEqual(by.a.cost_source, 'last_paid');
+  assert.strictEqual(by.a.cost, 45); // 4 × $10 (PO-2) + 1 × $5 item cost for the untraced line
+  assert.deepStrictEqual(by.a.po_numbers, ['PO-2']);
+  assert.strictEqual(by.b.cost, 30); // only purchase is after the sale: 10 × $3
+  assert.strictEqual(by.c.cost_source, 'inventory');
+});
+
+test('backlog counts confirmed sales orders only', () => {
+  const base = { date: '2026-12-01', customer_id: 'c1', customer_name: 'A', salesperson_name: 'Dom Pedota', total: 100, invoiced_amount: 0 };
+  const s = store({
+    salesorders: {
+      a: { ...base, id: 'a', number: 'SO-1', status: 'open', order_status: 'open', invoiced_status: 'not_invoiced' },
+      b: { ...base, id: 'b', number: 'SO-2', status: 'partially_invoiced', order_status: 'open', invoiced_status: 'partially_invoiced', invoiced_amount: 40 },
+      c: { ...base, id: 'c', number: 'SO-3', status: 'draft', order_status: 'draft', invoiced_status: 'not_invoiced' },
+      d: { ...base, id: 'd', number: 'SO-4', status: 'pending_approval', order_status: 'pending_approval', invoiced_status: 'not_invoiced' },
+      e: { ...base, id: 'e', number: 'SO-5', status: 'invoiced', order_status: 'closed', invoiced_status: 'invoiced', invoiced_amount: 100 },
+    },
+    invoices: { h: inv({ id: 'h', date: '2026-12-01', status: 'draft', customer_id: 'c1', customer_name: 'A', salesperson_name: 'Dom Pedota', sales: 75 }) },
+  });
+  const d = metrics.dashboard(metrics.buildModel(s), { matcher: metrics.companyMatcher, isCompany: true }, metrics.resolvePeriod('this_month', '2026-12-03'), '2026-12-03');
+  assert.deepStrictEqual(d.openOrders.map((o) => o.number).sort(), ['SO-1', 'SO-2']);
+  assert.strictEqual(d.kpi.backlog, 160);
+  assert.strictEqual(d.kpi.draftCount, 1); // held invoices
+  assert.strictEqual(d.kpi.draftValue, 75);
+});

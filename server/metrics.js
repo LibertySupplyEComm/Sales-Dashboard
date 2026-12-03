@@ -17,6 +17,10 @@
  */
 const config = require('./config');
 const { addMonths } = require('./sync');
+const { tracedCost } = require('./cost-trace');
+
+// Zoho sales order states that count as confirmed (order_status "open" in the API).
+const CONFIRMED = new Set(['open', 'confirmed', 'partially_invoiced', 'overdue']);
 
 const r2 = (v) => Math.round((v + Number.EPSILON) * 100) / 100;
 const norm = (s) => String(s || '').trim().toLowerCase().replace(/\s+/g, ' ');
@@ -133,7 +137,9 @@ function buildModel(store, cfg = config.metrics) {
       poCost += denom > 0 ? soCost[p.number] * (p.amount / denom) : 0;
       (soPOs[p.number] || []).forEach((n) => poNumbers.add(n));
     }
+    const traced = poCost > 0 ? null : tracedCost(inv, data.costTrace, { inventoryFallback: cfg.inventoryCostFallback });
     if (poCost > 0) { inv.cost = r2(poCost); inv.cost_source = 'po'; }
+    else if (traced) { inv.cost = traced.cost; inv.cost_source = 'last_paid'; traced.pos.forEach((n) => poNumbers.add(n)); }
     else if (cfg.inventoryCostFallback && inv.inventory_cost > 0) { inv.cost = inv.inventory_cost; inv.cost_source = 'inventory'; }
     else { inv.cost = 0; inv.cost_source = 'none'; }
     inv.gp = r2(inv.sales - inv.cost);
@@ -273,16 +279,17 @@ function dashboard(model, scope, period, today = todayIn()) {
   const overdue = open.filter((i) => i.due_date && i.due_date < today);
 
   const drafts = model.drafts.filter(matcher.invoice);
+  // Backlog = confirmed sales orders (Zoho "Confirmed": not draft / pending approval) still to invoice.
   const openSOs = model.salesorders
     .filter(matcher.salesorder)
-    .filter((s) => !['draft', 'void', 'closed', 'cancelled'].includes(s.status) && s.invoiced_status !== 'invoiced')
+    .filter((s) => CONFIRMED.has(s.order_status) && !['draft', 'void', 'closed', 'cancelled'].includes(s.status) && s.invoiced_status !== 'invoiced')
     .map((s) => ({ ...s, backlog: r2(Math.max(0, s.total - s.invoiced_amount)) }))
     .filter((s) => s.backlog > 0)
     .sort((a, b) => (a.date < b.date ? 1 : -1));
 
   const customers = customerTable(scopeInvs, period, today, config.metrics.atRiskDays);
 
-  const coverage = { po: { count: 0, sales: 0 }, inventory: { count: 0, sales: 0 }, none: { count: 0, sales: 0 } };
+  const coverage = { po: { count: 0, sales: 0 }, last_paid: { count: 0, sales: 0 }, inventory: { count: 0, sales: 0 }, none: { count: 0, sales: 0 } };
   for (const i of cur) { coverage[i.cost_source].count++; coverage[i.cost_source].sales = r2(coverage[i.cost_source].sales + i.sales); }
 
   const result = {

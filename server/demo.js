@@ -38,7 +38,7 @@ function generateDemoData(startDate) {
     });
   }
 
-  const data = { invoices: {}, salesorders: {}, purchaseorders: {}, expenses: {}, lastSync: new Date().toISOString(), syncStartDate: startDate };
+  const data = { invoices: {}, salesorders: {}, purchaseorders: {}, expenses: {}, costTrace: { items: {}, pos: {} }, lastSync: new Date().toISOString(), syncStartDate: startDate };
   let invN = 1; let soN = 1; let poN = 1; let expN = 1;
   const pad = (n) => String(n).padStart(5, '0');
 
@@ -85,6 +85,13 @@ function generateDemoData(startDate) {
         shipping_charge: shipping, balance: status === 'paid' ? 0 : total,
         salesorders: [{ number: soNumber, sub_total: sub }], inventory_cost: viaPO ? 0 : cost, modified: iso,
       };
+      // Most stock sales: a past purchase of the product gives the last paid cost.
+      if (!viaPO && rand() < 0.7) {
+        const itemId = `item${invN}`; const pid = `hist${invN}`;
+        data.invoices[id].lines = [{ item_id: itemId, name: 'Stock item', desc: '', qty: 1, rate: sub, pp: cost }];
+        data.costTrace.items[`id:${itemId}`] = { checked: iso, pos: [{ id: pid, number: `PO-H${invN}`, date: addMonths(iso, -2) }] };
+        data.costTrace.pos[pid] = { number: `PO-H${invN}`, date: addMonths(iso, -2), lines: [{ item_id: itemId, desc: 'Stock item', rate: Math.round(cost * (0.9 + rand() * 0.15) * 100) / 100 }] };
+      }
     }
     // Weekly shipping & postage expense every Monday.
     if (dow === 1) {
@@ -104,6 +111,11 @@ function generateDemoData(startDate) {
       customer_id: c.id, customer_name: c.name, salesperson_name: c.rep.name, total, invoiced_amount: 0, reference_number: '', shipment_date: '',
     };
   }
+  // A draft sales order (not confirmed yet): not part of the backlog.
+  data.salesorders.pending1 = {
+    id: 'pending1', number: `SO-${pad(soN++)}`, date: today, status: 'draft', order_status: 'draft', invoiced_status: 'not_invoiced',
+    customer_id: customers[0].id, customer_name: customers[0].name, salesperson_name: customers[0].rep.name, total: 999, invoiced_amount: 0, reference_number: '', shipment_date: '',
+  };
   data.purchaseorders.stock1 = { id: 'stock1', number: `PO-${pad(poN++)}`, date: today, status: 'open', vendor_name: 'Global Industrial', reference_number: 'Stock replenishment', so_numbers: [], total: 1840.55 };
   return data;
 }
