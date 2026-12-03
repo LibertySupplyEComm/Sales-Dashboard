@@ -17,6 +17,7 @@ async function writeState(store, extra = {}) {
     partial: store.data.partial || null,
     lastError: store.data.lastError || null,
     finishedAt: new Date().toISOString(),
+    running: null,
     ...extra,
   };
   await store.backend.writeKey('sync-state', state);
@@ -44,9 +45,14 @@ async function runSync({ budgetSec = 0, log = console.log, store: given } = {}) 
     return { ok: false, message: err.message, state: await writeState(store) };
   }
 
+  // Report progress every 15s: to the log, and to the sync-state document so the site can
+  // show "Syncing Zoho… 150/692" (and so a stuck run is visible without function logs).
   const timer = setInterval(() => {
     const s = syncer.status;
     log(`[sync] ${s.message}${s.progress ? ` ${s.progress.done}/${s.progress.total}` : ''}`);
+    store.backend.readKey('sync-state')
+      .then((prev) => store.backend.writeKey('sync-state', { ...(prev || {}), running: { message: s.message, progress: s.progress, at: new Date().toISOString() } }))
+      .catch(() => {});
   }, 15000);
   store.data.lastError = null;
   try { await syncer.sync(); } finally { clearInterval(timer); }

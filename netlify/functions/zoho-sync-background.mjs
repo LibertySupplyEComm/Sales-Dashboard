@@ -16,10 +16,28 @@ const { validSyncKey, startSync } = triggerMod;
 const MAX_CHAIN = 12; // safety stop for a first load: 12 runs x 13 min
 
 export default async (req, context) => {
-  if (!validSyncKey(req.headers.get('x-sync-key'))) return new Response('Forbidden', { status: 403 });
+  const store = new Store();
+  const note = async (fields) => {
+    try {
+      const prev = (await store.backend.readKey('sync-state')) || {};
+      await store.backend.writeKey('sync-state', { ...prev, ...fields });
+    } catch (err) { console.error('[sync] could not write sync-state:', err.message); }
+  };
+  if (!validSyncKey(req.headers.get('x-sync-key'))) {
+    await note({ rejectedAt: new Date().toISOString() });
+    return new Response('Forbidden', { status: 403 });
+  }
+  await note({ startedAt: new Date().toISOString(), running: { message: 'Starting', at: new Date().toISOString() } });
 
-  const store = await new Store().load();
-  const result = await runSync({ store, budgetSec: Number(process.env.SYNC_TIME_BUDGET_SEC || 780) });
+  let result;
+  try {
+    await store.load();
+    result = await runSync({ store, budgetSec: Number(process.env.SYNC_TIME_BUDGET_SEC || 780) });
+  } catch (err) {
+    console.error('[sync] crashed:', err);
+    await note({ lastError: { message: `Sync crashed: ${err.message}`, at: new Date().toISOString() }, finishedAt: new Date().toISOString(), running: null });
+    return new Response('failed', { status: 500 });
+  }
   console.log(`[sync] ${result.ok ? 'ok' : 'failed'}: ${result.message}`);
 
   // First load not finished yet: keep going right away.

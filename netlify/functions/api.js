@@ -26,7 +26,7 @@ let zohoLinked = false;
 
 async function refresh(force = false) {
   if (!loaded) { await store.load(); loaded = true; }
-  else if (force || Date.now() - lastCheck > 60 * 1000) await store.refreshIfChanged();
+  else if (force || Date.now() - lastCheck > (syncState.running ? 15 : 60) * 1000) await store.refreshIfChanged();
   else return;
   lastCheck = Date.now();
   syncState = (await store.backend.readKey('sync-state')) || {};
@@ -64,9 +64,13 @@ function syncStatus() {
   if (running) state = 'syncing';
   else if (lastError) state = 'error';
   else if (store.data.lastSync) state = 'scheduled';
+  const live = running && syncState.running;
   return {
     state,
-    message: running ? 'Updating from Zoho…' : '',
+    message: running ? (live && live.message) || 'Updating from Zoho…' : '',
+    progress: live && live.progress ? live.progress : null,
+    startedAt: syncState.startedAt || null,
+    rejectedAt: syncState.rejectedAt || null,
     lastSync: store.data.lastSync,
     lastError: lastError ? lastError.message : null,
     partial: store.data.partial || null,
