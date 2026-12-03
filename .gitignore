@@ -3,3 +3,5 @@ node_modules/
 data/*
 !data/.gitkeep
 *.log
+public/vendor/
+.netlify/

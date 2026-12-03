@@ -5,8 +5,6 @@
  * per call), and invoice details (needed for the pre-tax totals, linked sales orders
  * and item costs) are only re-fetched when an invoice has changed.
  */
-const fs = require('fs');
-const path = require('path');
 const config = require('./config');
 
 const SO_NUMBER_RE = /SO-\d+/gi;
@@ -118,24 +116,34 @@ function normalizeExpense(e) {
 // ---------------------------------------------------------------- store
 
 class Store {
-  constructor(dir = config.dataDir) {
-    this.file = path.join(dir, 'cache.json');
-    fs.mkdirSync(dir, { recursive: true });
+  constructor(backend = require('./storage').backendFromConfig()) {
+    this.backend = backend;
     this.data = this.empty();
-    try {
-      this.data = { ...this.data, ...JSON.parse(fs.readFileSync(this.file, 'utf8')) };
-    } catch (_) { /* first run */ }
     this.version = 1;
+    this.etag = null;
   }
 
   empty() {
     return { invoices: {}, salesorders: {}, purchaseorders: {}, expenses: {}, lastSync: null, syncStartDate: null };
   }
 
-  save() {
-    const tmp = `${this.file}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(this.data));
-    fs.renameSync(tmp, this.file);
+  async load() {
+    const d = await this.backend.read();
+    this.data = { ...this.empty(), ...(d || {}) };
+    this.etag = await this.backend.etag();
+    this.version++;
+    return this;
+  }
+
+  /** Reload only if the stored copy changed (cheap metadata check). */
+  async refreshIfChanged() {
+    const etag = await this.backend.etag();
+    if (etag && etag !== this.etag) await this.load();
+  }
+
+  async save() {
+    await this.backend.write(this.data);
+    this.etag = await this.backend.etag();
     this.version++;
   }
 
@@ -202,7 +210,7 @@ class Syncer {
       const body = await zoho.get(`/invoices/${id}`);
       store.data.invoices[id] = normalizeInvoice(body.invoice);
       done++;
-      if (done % 50 === 0) store.save(); // keep progress if interrupted
+      if (done % 50 === 0) await store.save(); // keep progress if interrupted
     }
 
     this.set('Loading sales orders');
@@ -227,7 +235,7 @@ class Syncer {
 
     store.data.syncStartDate = start;
     store.data.lastSync = new Date().toISOString();
-    store.save();
+    await store.save();
 
     const secs = Math.round((Date.now() - t0) / 1000);
     const calls = zoho.requestCount - req0;

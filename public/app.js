@@ -198,16 +198,25 @@ function renderRepPicker() {
 
 function renderSync(sync) {
   const pill = $('#sync-pill');
-  pill.className = `sync-pill ${sync.state}`;
-  let text;
+  const when = (iso) => {
+    const d = new Date(iso);
+    const time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    return d.toDateString() === new Date().toDateString() ? `today ${time}` : `${d.toLocaleDateString([], { month: 'short', day: 'numeric' })}, ${time}`;
+  };
+  // Daily data is "stale" if it's more than ~30 hours old.
+  const stale = sync.lastSync && Date.now() - Date.parse(sync.lastSync) > 30 * 3600 * 1000;
+  let cls = sync.state; let text;
   if (sync.state === 'demo') text = 'Demo data';
   else if (sync.state === 'syncing') text = sync.progress ? `Syncing Zoho… ${sync.progress.done}/${sync.progress.total}` : `Syncing Zoho… ${sync.message || ''}`;
   else if (sync.state === 'error') text = 'Zoho sync error';
-  else text = sync.lastSync ? `Zoho · updated ${new Date(sync.lastSync).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : 'Waiting for first sync';
+  else if (!sync.lastSync) text = 'Waiting for first Zoho sync';
+  else { text = `Zoho data as of ${when(sync.lastSync)}`; if (stale) cls = 'error'; }
+  pill.className = `sync-pill ${cls}`;
   $('#sync-text').textContent = text;
-  pill.title = sync.lastError || sync.message || '';
-  if (state.me.user.role === 'admin' && sync.state !== 'demo') {
+  pill.title = sync.lastError || (stale ? 'The morning update hasn\'t run. Check the Daily Zoho sync job on GitHub.' : 'Updates from Zoho every morning at 6 AM');
+  if (state.me.user.role === 'admin' && sync.canTrigger) {
     pill.style.cursor = 'pointer';
+    pill.title += ' · click to sync now';
     pill.onclick = async () => { renderSync(await api('/api/sync', { method: 'POST' })); };
   }
 }
@@ -215,8 +224,12 @@ function renderSync(sync) {
 function renderBanners() {
   const d = state.data; const b = [];
   if (state.me.demo) b.push('<div class="banner">You are viewing <b>generated demo data</b>. Add your Zoho Books credentials to <code>.env</code> to see live numbers.</div>');
-  if (!state.me.demo && !d.lastSync) b.push('<div class="banner warn">The first sync from Zoho Books is running. Numbers fill in as invoices load; this can take several minutes the first time.</div>');
-  if (d.sync && d.sync.state === 'error') b.push(`<div class="banner warn">Last Zoho sync failed: ${esc(d.sync.lastError)}. Showing the most recent data we have.</div>`);
+  if (!state.me.demo && !d.lastSync) {
+    b.push(d.sync && d.sync.canTrigger
+      ? '<div class="banner warn">The first sync from Zoho Books is running. Numbers fill in as invoices load; this can take several minutes the first time.</div>'
+      : '<div class="banner warn">No Zoho data yet. The first load runs with the morning update, or start it now from GitHub → Actions → <b>Daily Zoho sync</b> → Run workflow.</div>');
+  }
+  if (d.sync && d.sync.state === 'error') b.push(`<div class="banner warn">The last Zoho update failed: ${esc(d.sync.lastError)}. Showing the most recent data we have.</div>`);
   $('#banners').innerHTML = b.join('');
 }
 

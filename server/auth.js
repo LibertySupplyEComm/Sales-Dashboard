@@ -71,6 +71,13 @@ function upsertUser({ username, password, name, role, salesperson_name, salesper
 
 function secret() {
   if (config.sessionSecret) return config.sessionSecret;
+  if (config.serverless) {
+    // No disk to keep a generated key on. Derive a stable key from the login settings
+    // (which include the passwords), so changing any login also signs everyone out.
+    const material = Object.keys(process.env).filter((k) => /^DASHBOARD_USER_/.test(k)).sort().map((k) => process.env[k]).join('\n');
+    if (!material) console.warn('[auth] No SESSION_SECRET or DASHBOARD_USER_* set; sign-in will not work.');
+    return crypto.createHash('sha256').update(`sales-dashboard-session:${material}`).digest('hex');
+  }
   const f = path.join(config.dataDir, 'session.key');
   try { return fs.readFileSync(f, 'utf8'); } catch (_) {
     const s = crypto.randomBytes(32).toString('hex');

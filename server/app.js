@@ -1,0 +1,119 @@
+'use strict';
+/**
+ * The Express app (routes + per-user scoping), shared by the long-running server
+ * (server/index.js) and the Netlify Function (netlify/functions/api.js).
+ */
+const path = require('path');
+const express = require('express');
+const config = require('./config');
+const auth = require('./auth');
+const metrics = require('./metrics');
+
+/**
+ * @param store        Store with the synced Zoho data
+ * @param syncStatus   () => status object for the UI
+ * @param triggerSync  optional () => void, lets admins start a sync (local server only)
+ * @param beforeData   optional async () => void, run before reading data (serverless refresh)
+ */
+function createApp({ store, syncStatus, triggerSync, beforeData }) {
+  const app = express();
+  app.set('trust proxy', 1);
+  app.disable('x-powered-by');
+
+  // Netlify routes /api/* to /.netlify/functions/api/*; map it back to our paths.
+  app.use((req, _res, next) => {
+    const prefix = '/.netlify/functions/api';
+    if (req.url.startsWith(prefix)) {
+      const rest = req.url.slice(prefix.length) || '/';
+      req.url = rest.startsWith('/api/') || rest.startsWith('/healthz') ? rest : `/api${rest}`;
+    }
+    next();
+  });
+
+  app.use(express.json({ limit: '20kb' }));
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'same-origin');
+    next();
+  });
+  app.use(auth.authenticate);
+
+  const withData = (handler) => async (req, res, next) => {
+    try {
+      if (beforeData) await beforeData();
+      await handler(req, res);
+    } catch (err) { next(err); }
+  };
+
+  /** Which slice of the business the request may see. Reps are always locked to themselves. */
+  function scopeFor(req) {
+    const u = req.user;
+    if (u.role === 'rep') {
+      return { isCompany: false, label: u.name, matcher: metrics.repMatcher({ id: u.salesperson_id, name: u.salesperson_name }) };
+    }
+    const repKey = req.query.rep;
+    if (repKey && repKey !== 'all') {
+      const rep = metrics.buildModel(store).reps.find((r) => r.key === repKey);
+      if (rep) return { isCompany: false, label: rep.name, repKey, matcher: metrics.repMatcher(rep) };
+    }
+    return { isCompany: true, label: 'Entire business', matcher: metrics.companyMatcher };
+  }
+
+  // Unauthenticated health check for the host and uptime monitors (reveals nothing).
+  app.get('/healthz', (_req, res) => res.json({ ok: true }));
+  app.get('/api/public', (_req, res) => res.json({ demo: config.demoMode }));
+  app.post('/api/login', auth.login);
+  app.post('/api/logout', auth.logout);
+
+  app.get('/api/me', auth.requireUser, withData((req, res) => {
+    const model = metrics.buildModel(store);
+    res.json({
+      user: req.user,
+      demo: config.demoMode,
+      periods: metrics.PERIODS,
+      reps: req.user.role === 'admin' ? model.reps.map((r) => ({ key: r.key, name: r.name })) : [],
+      sync: syncStatus(),
+    });
+  }));
+
+  app.get('/api/dashboard', auth.requireUser, withData((req, res) => {
+    const model = metrics.buildModel(store);
+    const period = metrics.resolvePeriod(String(req.query.period || 'this_month'), metrics.todayIn(), req.query.start, req.query.end);
+    const scope = scopeFor(req);
+    const data = metrics.dashboard(model, scope, period);
+    res.json({ scope: { label: scope.label, isCompany: scope.isCompany, repKey: scope.repKey || 'all' }, sync: syncStatus(), ...data });
+  }));
+
+  app.get('/api/customers/:id', auth.requireUser, withData((req, res) => {
+    const detail = metrics.customerDetail(metrics.buildModel(store), scopeFor(req), String(req.params.id));
+    if (!detail) return res.status(404).json({ error: 'Account not found' });
+    res.json(detail);
+  }));
+
+  app.get('/api/sync', auth.requireUser, withData((_req, res) => res.json(syncStatus())));
+
+  app.post('/api/sync', auth.requireAdmin, (_req, res) => {
+    if (triggerSync) triggerSync();
+    res.json(syncStatus());
+  });
+
+  // Static files (the Netlify CDN serves these directly when hosted).
+  app.get('/vendor/chart.js', (_req, res) => res.sendFile(path.join(__dirname, '..', 'node_modules', 'chart.js', 'dist', 'chart.umd.min.js')));
+  app.use(express.static(path.join(__dirname, '..', 'public'), { index: false }));
+  app.get('/login', (_req, res) => res.sendFile(path.join(__dirname, '..', 'public', 'login.html')));
+  app.get('/', (req, res) => {
+    if (!req.user) return res.redirect('/login');
+    res.sendFile(path.join(__dirname, '..', 'public', 'index.html'));
+  });
+
+  // eslint-disable-next-line no-unused-vars
+  app.use((err, _req, res, _next) => {
+    console.error('[app]', err);
+    res.status(500).json({ error: 'Something went wrong loading the data. Try again in a minute.' });
+  });
+
+  return app;
+}
+
+module.exports = { createApp };

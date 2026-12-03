@@ -55,7 +55,7 @@ Open http://localhost:3000 and sign in as **sales / demo** (whole business) or *
    ```bash
    npm start
    ```
-   The first sync loads invoice details one by one (Zoho allows ~100 API calls/minute), so with a couple of years of invoices it takes several minutes. The dashboard fills in as data arrives. After that it re-syncs every 10 minutes and only reloads invoices that changed. Admins can click the sync pill (top right) to sync now.
+   The first sync loads invoice details one by one (Zoho allows ~100 API calls/minute), so with a couple of years of invoices it takes several minutes. The dashboard fills in as data arrives. After that it syncs every morning at 6 AM and only reloads invoices that changed. Admins can click the sync pill (top right) to sync now.
 
 ## Create logins
 
@@ -70,40 +70,70 @@ npm run add-user -- --username dom --role rep --name "Dom Pedota" --salesperson 
 
 You'll be prompted for a password (8+ characters). Run the same command again to reset a password. Users are stored in `data/users.json` with bcrypt-hashed passwords.
 
-## Free hosting on Render
+## Hosting it as a website (free, on Netlify)
 
-The repo includes a `render.yaml`, so Render can set everything up from it.
+```
+GitHub Actions, every day ~6 AM ET ──► pulls Zoho Books ──► saves to Netlify Blobs (private)
+                                                                    │
+Dom / sales team ──► https://your-site.netlify.app ──► reads ───────┘
+```
 
-1. **Get the Zoho keys first** (steps 1–3 of *Connect it to Zoho Books* above). You need Node on your own computer once, to run `npm run zoho-token`.
-2. Sign up at https://render.com with your GitHub account (no credit card needed for the free plan).
-3. **New + → Blueprint →** choose the `Sales-Dashboard` repo. Render reads `render.yaml` and asks for these values:
-   * `ZOHO_CLIENT_ID`, `ZOHO_CLIENT_SECRET`, `ZOHO_REFRESH_TOKEN`
-   * `DASHBOARD_USER_1` = `sales | admin | <a strong password> | Sales Team`
-   * `DASHBOARD_USER_2` = `dom | rep | <Dom's password> | Dom Pedota | Dom Pedota`
+* The **website is always on** (Netlify serves it; nothing to keep awake).
+* **Zoho data refreshes every morning at about 6 AM Eastern.** The top-right pill shows "Zoho data as of today 6:04 AM". To refresh any other time: GitHub → **Actions** → **Daily Zoho sync** → **Run workflow**.
+* Netlify's free plan allows business use. (Vercel's free plan doesn't, which is why this uses Netlify.)
+* Your Zoho keys are stored only in GitHub's encrypted secrets, and the sales data only in Netlify's private storage. **Nothing sensitive is ever committed to the repo.** Even so, making the repo **private** is recommended (Settings → General → Danger Zone → Change visibility).
 
-   The last field must match the salesperson name in Zoho exactly. Add more people later under **Environment** as `DASHBOARD_USER_3`, `DASHBOARD_USER_4`, and so on. Changing a password = edit the value and save.
-4. Click **Apply**. In a couple of minutes you get a URL like `https://liberty-sales-dashboard.onrender.com`. Send that to Dom.
-5. **Keep it awake (important).** Free Render sites go to sleep after 15 minutes with no visitors. Waking up takes about a minute, and the Zoho data has to reload (several minutes). To prevent this, create a free monitor at https://uptimerobot.com (HTTP, every 5 minutes) pointing at `https://<your-url>/healthz`. Render's free 750 hours/month is enough to stay on 24/7.
+### One-time setup (about 20 minutes)
 
-What to expect on the free plan:
-* After a redeploy or restart, the dashboard reloads its data from Zoho. The current month appears first, and the rest fills in within ~10 minutes.
-* Logins in `DASHBOARD_USER_*` survive restarts. Users added with `npm run add-user` do **not** on Render, so use the environment variables there.
-* If you outgrow it, Render's cheapest paid plan removes the sleep and adds a persistent disk. No code changes are needed.
+**1. Zoho keys** – do steps 1–3 of *Connect it to Zoho Books* above (you need Node 22 on your computer once, for `npm run zoho-token`). Keep the Client ID, Client Secret, and refresh token handy.
 
-### Other hosts
+**2. Create the Netlify site**
+1. Sign up at https://app.netlify.com with your GitHub account (free, no credit card).
+2. **Add new site → Import an existing project → GitHub →** pick `Sales-Dashboard`. Netlify reads `netlify.toml`, so leave the build settings as they are and click **Deploy**.
+3. In the site's **Site configuration → Environment variables**, add the logins, then **Deploys → Trigger deploy**:
 
-Any Node 18+ host works. On a server with a persistent disk (VPS, office PC, Render paid), you can also manage logins with `npm run add-user`, and data survives restarts. Always use HTTPS and set `SECURE_COOKIES=true`.
+   | Key | Value |
+   |---|---|
+   | `DASHBOARD_USER_1` | `sales \| admin \| <a strong password> \| Sales Team` |
+   | `DASHBOARD_USER_2` | `dom \| rep \| <Dom's password> \| Dom Pedota \| Dom Pedota` |
+
+   Format: `username | role | password | Display Name | Zoho salesperson name`. The last field must match the salesperson in Zoho exactly. Add more people as `DASHBOARD_USER_3`, and so on. Changing any of these signs everyone out once.
+4. Note the **Site ID** (Site configuration → General → Site details), and create a **personal access token** (User settings → Applications → Personal access tokens → New access token, no expiry).
+
+**3. Give GitHub the keys** – in the repo: **Settings → Secrets and variables → Actions → New repository secret**, add:
+
+| Secret | Value |
+|---|---|
+| `ZOHO_CLIENT_ID` | from Zoho |
+| `ZOHO_CLIENT_SECRET` | from Zoho |
+| `ZOHO_REFRESH_TOKEN` | from `npm run zoho-token` |
+| `NETLIFY_SITE_ID` | from step 2.4 |
+| `NETLIFY_AUTH_TOKEN` | from step 2.4 |
+
+**4. First load** – **Actions → Daily Zoho sync → Run workflow**. The first run loads every invoice since Jan 1 last year, about 10–15 minutes (Zoho allows ~100 API calls a minute). Daily runs after that only fetch what changed and take a minute or two.
+
+**5. Open your site** (`https://<name>.netlify.app`, which you can rename under Site configuration → Change site name) and send the link to Dom.
+
+If a morning update fails, GitHub emails you, the website keeps showing the last good data, and the pill turns red with the error.
+
+### Running it on your own machine instead
+
+`npm start` runs everything in one process: the website on port 3000, plus the Zoho sync every day at 6 AM (`SYNC_DAILY_AT`). An admin can also click the pill to sync now. Data is kept in `data/`. Logins can come from `DASHBOARD_USER_*` or `npm run add-user`. Put it behind HTTPS and set `SECURE_COOKIES=true` if it's reachable from the internet.
 
 ## Project layout
 
 ```
-server/index.js     Express server, API routes, per-user data scoping
+server/app.js       API routes and per-user data scoping (shared)
+server/index.js     Long-running server with the daily 6 AM sync
+server/storage.js   Data storage: local file or Netlify Blobs
+netlify/functions/  The hosted API (Netlify Function)
+.github/workflows/  Daily 6 AM Zoho sync job
 server/zoho.js      Zoho OAuth + throttled API client
 server/sync.js      Incremental sync from Zoho into data/cache.json
 server/metrics.js   Sales / profit / shipping calculations
 server/auth.js      Logins, roles, signed session cookies
 server/demo.js      Sample data for demo mode
 public/             Dashboard UI (HTML/CSS/JS + Chart.js)
-scripts/            add-user, list-salespeople, zoho-token
+scripts/            add-user, list-salespeople, zoho-token, sync-once, build
 test/               npm test
 ```

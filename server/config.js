@@ -5,18 +5,26 @@ require('dotenv').config({ path: path.join(__dirname, '..', '.env'), quiet: true
 const bool = (v, d = false) => (v === undefined || v === '' ? d : /^(1|true|yes|on)$/i.test(v));
 const list = (v, d) => (v ? v.split(',').map((s) => s.trim()).filter(Boolean) : d);
 
+const serverless = bool(process.env.SERVERLESS, false);
 const hasZohoCreds = !!(process.env.ZOHO_CLIENT_ID && process.env.ZOHO_CLIENT_SECRET && process.env.ZOHO_REFRESH_TOKEN);
 
+// Same default the GitHub workflow uses, so both sides agree on "today".
 const config = {
   port: Number(process.env.PORT || 3000),
   dataDir: process.env.DATA_DIR || path.join(__dirname, '..', 'data'),
   sessionSecret: process.env.SESSION_SECRET || '',
   sessionHours: Number(process.env.SESSION_HOURS || 12),
-  secureCookies: bool(process.env.SECURE_COOKIES, false),
+  secureCookies: bool(process.env.SECURE_COOKIES, serverless), // hosted site is always HTTPS
   timeZone: process.env.TIME_ZONE || 'America/New_York',
 
+  // 'file' (local disk) or 'netlify' (Netlify Blobs).
+  storage: process.env.STORAGE || 'file',
+  // True inside the Netlify Function: no background sync, data is refreshed by the daily GitHub job.
+  serverless,
+
   // Run on generated sample data when no Zoho credentials are configured (or when forced).
-  demoMode: bool(process.env.DEMO_MODE, !hasZohoCreds),
+  // (The hosted site never holds Zoho keys - the daily GitHub job does - so it isn't demo by default.)
+  demoMode: bool(process.env.DEMO_MODE, !hasZohoCreds && !serverless),
 
   zoho: {
     clientId: process.env.ZOHO_CLIENT_ID,
@@ -34,6 +42,9 @@ const config = {
     startDate: process.env.SYNC_START_DATE || `${new Date().getFullYear() - 1}-01-01`,
     // Sales orders / POs are pulled from further back so older orders invoiced later still match.
     lookbackMonths: Number(process.env.SYNC_ORDER_LOOKBACK_MONTHS || 6),
+    // Local server: sync once a day at this local time (HH:MM). Set SYNC_DAILY_AT= (empty) to
+    // use SYNC_INTERVAL_MINUTES instead.
+    dailyAt: process.env.SYNC_DAILY_AT === undefined ? '06:00' : process.env.SYNC_DAILY_AT,
     intervalMinutes: Number(process.env.SYNC_INTERVAL_MINUTES || 10),
     shippingExpenseAccounts: list(process.env.SHIPPING_EXPENSE_ACCOUNTS, ['Shipping & postage', 'Postage']),
   },
