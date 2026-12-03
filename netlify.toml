@@ -12,6 +12,10 @@
   directory = "netlify/functions"
   node_bundler = "esbuild"
 
+# Hourly check that starts the 6 AM Zoho sync (netlify/functions/scheduled-sync.js).
+[functions."scheduled-sync"]
+  schedule = "@hourly"
+
 # All API calls go to the one function.
 [[redirects]]
   from = "/api/*"

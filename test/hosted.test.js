@@ -25,12 +25,18 @@ test('scheduled sync: morning refresh happens once a day after 6 AM Eastern', ()
   assert.equal(shouldTrigger({ lastSync: '2026-07-01T10:04:00Z' }, at('2026-07-02T10:00:00Z'), TZ).trigger, true);
 });
 
-test('scheduled sync: first load, partial loads, running builds and failures', () => {
+test('scheduled sync: first load, partial loads, running syncs and failures', () => {
   const now = at('2026-12-03T15:00:00Z');
   assert.equal(shouldTrigger({}, now, TZ).trigger, true);
   assert.equal(shouldTrigger({ lastSync: '2026-12-03T14:00:00Z', partial: { remaining: 900 } }, now, TZ).trigger, true);
-  // A build started 10 minutes ago and hasn't finished: don't start another.
-  assert.equal(shouldTrigger({ triggeredAt: '2026-12-03T14:50:00Z', finishedAt: '2026-12-03T14:00:00Z' }, now, TZ).trigger, false);
+  // A run started 10 minutes ago and hasn't finished: don't start another.
+  assert.equal(shouldTrigger({ triggeredAt: '2026-12-03T14:50:00Z', startedAt: '2026-12-03T14:50:01Z', finishedAt: '2026-12-03T14:00:00Z' }, now, TZ).trigger, false);
+  // Requested 1 minute ago, hasn't reported in yet: give it time.
+  assert.equal(shouldTrigger({ triggeredAt: '2026-12-03T14:59:00Z' }, now, TZ).trigger, false);
+  // Requested 10 minutes ago and never reported starting: it failed to start, so try again.
+  assert.equal(shouldTrigger({ triggeredAt: '2026-12-03T14:50:00Z' }, now, TZ).trigger, true);
+  // Nothing runs longer than 17 minutes.
+  assert.equal(shouldTrigger({ triggeredAt: '2026-12-03T14:30:00Z', startedAt: '2026-12-03T14:30:01Z' }, now, TZ).trigger, true);
   // It finished: a partial load continues right away.
   assert.equal(shouldTrigger({ triggeredAt: '2026-12-03T14:50:00Z', finishedAt: '2026-12-03T14:59:00Z', lastSync: '2026-12-03T14:59:00Z', partial: { remaining: 5 } }, now, TZ).trigger, true);
   // A failure waits 6 hours before retrying, so bad keys don't burn build minutes.

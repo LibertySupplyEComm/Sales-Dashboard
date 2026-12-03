@@ -15,7 +15,7 @@ const config = require('../../server/config');
 const auth = require('../../server/auth');
 const { Store } = require('../../server/sync');
 const { createApp } = require('../../server/app');
-const { startSync } = require('../../server/sync-trigger');
+const { startSync, shouldTrigger, isRunning, validSyncKey } = require('../../server/sync-trigger');
 const { exchangeGrantCode, AUTH_KEY } = require('../../server/zoho-auth');
 
 const store = new Store();
@@ -57,8 +57,7 @@ if (config.demoMode) {
 
 function syncStatus() {
   if (config.demoMode) return { state: 'demo', lastSync: store.data.lastSync };
-  const triggered = Date.parse(syncState.triggeredAt) || 0;
-  const running = triggered > (Date.parse(syncState.finishedAt) || 0) && Date.now() - triggered < 16 * 60 * 1000; // a background run lasts at most 15 min
+  const running = isRunning(syncState);
   const lastError = syncState.lastError || store.data.lastError;
   let state = 'waiting';
   if (running) state = 'syncing';
@@ -105,7 +104,22 @@ async function connectZoho(code) {
   await triggerSync().hosted;
 }
 
-const handle = serverless(createApp({ store, syncStatus, triggerSync, beforeData, connectZoho: config.demoMode ? null : connectZoho }));
+// Called by the hourly scheduled function (scheduled-sync.js), which proves itself with the
+// shared sync key: start the background sync if the 6 AM refresh (or a first load) is due.
+async function scheduledCheck(key) {
+  if (!validSyncKey(key)) return { status: 403, body: { error: 'Forbidden' } };
+  await refresh(true);
+  if (!zohoLinked) return { status: 200, body: { started: false, reason: 'Zoho is not connected yet' } };
+  const decision = shouldTrigger(syncState, new Date(), { timeZone: config.timeZone, dailyAt: process.env.SYNC_DAILY_AT || '06:00' });
+  if (decision.trigger) {
+    await startSync(siteUrl, (st) => store.backend.writeKey('sync-state', { ...st, chain: 0 }), syncState, decision.reason);
+  }
+  return { status: 200, body: { started: decision.trigger, reason: decision.reason } };
+}
+
+const handle = serverless(createApp({
+  store, syncStatus, triggerSync, beforeData, scheduledCheck: config.demoMode ? null : scheduledCheck, connectZoho: config.demoMode ? null : connectZoho,
+}));
 
 exports.handler = async (event, context) => {
   if (!siteUrl && event.headers && event.headers.host) siteUrl = `https://${event.headers.host}`;

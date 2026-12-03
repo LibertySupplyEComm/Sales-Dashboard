@@ -15,8 +15,9 @@ const metrics = require('./metrics');
  * @param triggerSync  optional () => void | { hosted: Promise }, lets admins start a sync
  * @param beforeData   optional async () => void, run before reading data (serverless refresh)
  * @param connectZoho  optional async (grantCode) => void, lets admins connect Zoho from the dashboard
+ * @param scheduledCheck optional async (key) => {status, body}, the hosted site's hourly sync check
  */
-function createApp({ store, syncStatus, triggerSync, beforeData, connectZoho }) {
+function createApp({ store, syncStatus, triggerSync, beforeData, connectZoho, scheduledCheck }) {
   const app = express();
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
@@ -93,6 +94,14 @@ function createApp({ store, syncStatus, triggerSync, beforeData, connectZoho }) 
   }));
 
   app.get('/api/sync', auth.requireUser, withData((_req, res) => res.json(syncStatus())));
+
+  app.post('/api/internal/scheduled-sync', async (req, res, next) => {
+    try {
+      if (!scheduledCheck) return res.status(404).json({ error: 'Not found' });
+      const out = await scheduledCheck(req.get('x-sync-key'));
+      res.status(out.status).json(out.body);
+    } catch (err) { next(err); }
+  });
 
   app.post('/api/zoho/connect', auth.requireAdmin, async (req, res, next) => {
     try {
