@@ -124,7 +124,7 @@ class Store {
   }
 
   empty() {
-    return { invoices: {}, salesorders: {}, purchaseorders: {}, expenses: {}, lastSync: null, syncStartDate: null };
+    return { invoices: {}, salesorders: {}, purchaseorders: {}, expenses: {}, lastSync: null, syncStartDate: null, partial: null };
   }
 
   async load() {
@@ -156,9 +156,11 @@ class Store {
 // ---------------------------------------------------------------- syncer
 
 class Syncer {
-  constructor(zoho, store) {
+  /** opts.deadline: epoch ms after which invoice details stop loading (resumed next run). */
+  constructor(zoho, store, opts = {}) {
     this.zoho = zoho;
     this.store = store;
+    this.deadline = opts.deadline || Infinity;
     this.status = { state: 'idle', message: '', progress: null, lastError: null, lastSync: store.data.lastSync };
     this.running = null;
   }
@@ -201,11 +203,16 @@ class Syncer {
       const id = String(row.invoice_id);
       const cached = store.data.invoices[id];
       if (cached && cached.modified === row.last_modified_time) keep[id] = cached;
-      else toFetch.push(id);
+      else {
+        if (cached) keep[id] = cached; // keep the old copy until the new one arrives
+        toFetch.push({ id, date: row.date || '' });
+      }
     }
     store.data.invoices = keep; // drops deleted invoices
+    toFetch.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0)); // newest first
     let done = 0;
-    for (const id of toFetch) {
+    for (const { id } of toFetch) {
+      if (Date.now() > this.deadline) break; // out of time: the rest load on the next run
       this.set('Loading invoice details', { done, total: toFetch.length });
       const body = await zoho.get(`/invoices/${id}`);
       store.data.invoices[id] = normalizeInvoice(body.invoice);
@@ -233,14 +240,20 @@ class Syncer {
     }
     store.data.expenses = expenses;
 
+    const remaining = toFetch.length - done;
     store.data.syncStartDate = start;
     store.data.lastSync = new Date().toISOString();
+    store.data.partial = remaining > 0 ? { remaining, loaded: invList.length - remaining } : null;
     await store.save();
 
     const secs = Math.round((Date.now() - t0) / 1000);
     const calls = zoho.requestCount - req0;
-    console.log(`[sync] done in ${secs}s, ${calls} API calls, ${toFetch.length} invoice details refreshed`);
-    this.status = { state: 'idle', message: `Synced ${invList.length} invoices`, progress: null, lastError: null, lastSync: store.data.lastSync };
+    console.log(`[sync] done in ${secs}s, ${calls} API calls, ${done} invoice details refreshed${remaining ? `, ${remaining} left for the next run` : ''}`);
+    this.status = {
+      state: 'idle',
+      message: remaining ? `Loaded ${invList.length - remaining} of ${invList.length} invoices` : `Synced ${invList.length} invoices`,
+      progress: null, lastError: null, lastSync: store.data.lastSync, partial: store.data.partial,
+    };
   }
 }
 

@@ -12,7 +12,7 @@ const metrics = require('./metrics');
 /**
  * @param store        Store with the synced Zoho data
  * @param syncStatus   () => status object for the UI
- * @param triggerSync  optional () => void, lets admins start a sync (local server only)
+ * @param triggerSync  optional () => void | { hosted: Promise }, lets admins start a sync
  * @param beforeData   optional async () => void, run before reading data (serverless refresh)
  */
 function createApp({ store, syncStatus, triggerSync, beforeData }) {
@@ -93,9 +93,15 @@ function createApp({ store, syncStatus, triggerSync, beforeData }) {
 
   app.get('/api/sync', auth.requireUser, withData((_req, res) => res.json(syncStatus())));
 
-  app.post('/api/sync', auth.requireAdmin, (_req, res) => {
-    if (triggerSync) triggerSync();
-    res.json(syncStatus());
+  app.post('/api/sync', auth.requireAdmin, async (_req, res, next) => {
+    try {
+      if (!triggerSync) return res.status(400).json({ error: 'Syncing on demand is not available here' });
+      const started = triggerSync();
+      // Hosted: the trigger is a quick web call, so wait for it and report errors.
+      // Local: the sync itself runs in the background.
+      if (started && started.hosted) await started.hosted;
+      res.json(syncStatus());
+    } catch (err) { next(err); }
   });
 
   // Static files (the Netlify CDN serves these directly when hosted).

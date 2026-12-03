@@ -210,26 +210,33 @@ function renderSync(sync) {
   else if (sync.state === 'syncing') text = sync.progress ? `Syncing Zoho… ${sync.progress.done}/${sync.progress.total}` : `Syncing Zoho… ${sync.message || ''}`;
   else if (sync.state === 'error') text = 'Zoho sync error';
   else if (!sync.lastSync) text = 'Waiting for first Zoho sync';
+  else if (sync.partial) text = `Loading Zoho history… ${sync.partial.remaining} invoices to go`;
   else { text = `Zoho data as of ${when(sync.lastSync)}`; if (stale) cls = 'error'; }
   pill.className = `sync-pill ${cls}`;
   $('#sync-text').textContent = text;
-  pill.title = sync.lastError || (stale ? 'The morning update hasn\'t run. Check the Daily Zoho sync job on GitHub.' : 'Updates from Zoho every morning at 6 AM');
-  if (state.me.user.role === 'admin' && sync.canTrigger) {
-    pill.style.cursor = 'pointer';
-    pill.title += ' · click to sync now';
-    pill.onclick = async () => { renderSync(await api('/api/sync', { method: 'POST' })); };
+  pill.title = sync.lastError || (stale ? 'The morning update hasn\'t run. Check the latest deploy log in Netlify.' : 'Updates from Zoho every morning at 6 AM');
+  const canClick = state.me.user.role === 'admin' && sync.canTrigger && sync.state !== 'syncing';
+  pill.style.cursor = canClick ? 'pointer' : '';
+  pill.onclick = null;
+  if (canClick) {
+    pill.title += ' · click to update from Zoho now';
+    pill.onclick = async () => {
+      $('#sync-text').textContent = 'Starting update…';
+      try { renderSync(await api('/api/sync', { method: 'POST' })); } catch (e) { $('#sync-text').textContent = 'Couldn\'t start the update'; pill.title = e.message; }
+    };
   }
 }
 
 function renderBanners() {
   const d = state.data; const b = [];
   if (state.me.demo) b.push('<div class="banner">You are viewing <b>generated demo data</b>. Add your Zoho Books credentials to <code>.env</code> to see live numbers.</div>');
+  const sync = d.sync || {};
   if (!state.me.demo && !d.lastSync) {
-    b.push(d.sync && d.sync.canTrigger
-      ? '<div class="banner warn">The first sync from Zoho Books is running. Numbers fill in as invoices load; this can take several minutes the first time.</div>'
-      : '<div class="banner warn">No Zoho data yet. The first load runs with the morning update, or start it now from GitHub → Actions → <b>Daily Zoho sync</b> → Run workflow.</div>');
+    if (sync.connected === false) b.push('<div class="banner warn">Zoho Books isn\'t connected yet. Once the Zoho keys are added in Netlify, the first load starts within the hour.</div>');
+    else if (sync.state !== 'error') b.push('<div class="banner warn">The first load from Zoho Books is running. It takes a few minutes; this page refreshes by itself when the data arrives.</div>');
   }
-  if (d.sync && d.sync.state === 'error') b.push(`<div class="banner warn">The last Zoho update failed: ${esc(d.sync.lastError)}. Showing the most recent data we have.</div>`);
+  if (!state.me.demo && d.lastSync && sync.partial) b.push(`<div class="banner">Still loading older history from Zoho (${sync.partial.remaining} invoices to go). Recent months are complete; the rest fills in over the next hour or two.</div>`);
+  if (sync.state === 'error') b.push(`<div class="banner warn">The last Zoho update failed: ${esc(d.sync.lastError)}. Showing the most recent data we have.</div>`);
   $('#banners').innerHTML = b.join('');
 }
 

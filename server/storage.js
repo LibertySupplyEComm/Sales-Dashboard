@@ -2,8 +2,9 @@
 /**
  * Where the synced Zoho data lives.
  *   file    - data/cache.json on local disk (default; for running on your own machine/server)
- *   netlify - Netlify Blobs (private to the site). Used by the hosted site and by the
- *             GitHub Actions job that refreshes the data every morning.
+ *   netlify - Netlify Blobs (private to the site). Used by the hosted site; the data is
+ *             refreshed by the site's build, which the scheduled function triggers each morning.
+ * Besides the main data, backends hold small named JSON documents (sync state, Zoho login).
  */
 const fs = require('fs');
 const path = require('path');
@@ -27,12 +28,19 @@ function fileBackend(dir = config.dataDir) {
     async etag() {
       try { return String(fs.statSync(file).mtimeMs); } catch (_) { return null; }
     },
+    async readKey(key) {
+      try { return JSON.parse(fs.readFileSync(path.join(dir, `${key}.json`), 'utf8')); } catch (_) { return null; }
+    },
+    async writeKey(key, value) {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, `${key}.json`), JSON.stringify(value), { mode: 0o600 });
+    },
   };
 }
 
 function netlifyBackend() {
   const { getStore } = require('@netlify/blobs');
-  // Inside Netlify Functions the site is detected automatically; elsewhere (GitHub Actions)
+  // On Netlify (functions and builds) the site is detected automatically; anywhere else
   // pass NETLIFY_SITE_ID + NETLIFY_AUTH_TOKEN.
   const opts = { name: 'sales-dashboard', consistency: 'strong' };
   if (process.env.NETLIFY_SITE_ID && process.env.NETLIFY_AUTH_TOKEN) {
@@ -46,6 +54,8 @@ function netlifyBackend() {
     read: () => s().get(KEY, { type: 'json' }),
     write: (data) => s().setJSON(KEY, data),
     async etag() { const m = await s().getMetadata(KEY); return m ? m.etag : null; },
+    readKey: (key) => s().get(key, { type: 'json' }),
+    writeKey: (key, value) => s().setJSON(key, value),
   };
 }
 

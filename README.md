@@ -73,48 +73,41 @@ You'll be prompted for a password (8+ characters). Run the same command again to
 ## Hosting it as a website (free, on Netlify)
 
 ```
-GitHub Actions, every day ~6 AM ET ──► pulls Zoho Books ──► saves to Netlify Blobs (private)
-                                                                    │
-Dom / sales team ──► https://your-site.netlify.app ──► reads ───────┘
+Netlify scheduled check (hourly) ──► 6 AM ET: starts a site build ──► build pulls Zoho Books
+                                                                       └─► saves to Netlify Blobs (private)
+Dom / sales team ──► https://your-site.netlify.app ──► reads the saved data
 ```
 
 * The **website is always on** (Netlify serves it; nothing to keep awake).
-* **Zoho data refreshes every morning at about 6 AM Eastern.** The top-right pill shows "Zoho data as of today 6:04 AM". To refresh any other time: GitHub → **Actions** → **Daily Zoho sync** → **Run workflow**.
-* Netlify's free plan allows business use. (Vercel's free plan doesn't, which is why this uses Netlify.)
-* Your Zoho keys are stored only in GitHub's encrypted secrets, and the sales data only in Netlify's private storage. **Nothing sensitive is ever committed to the repo.** Even so, making the repo **private** is recommended (Settings → General → Danger Zone → Change visibility).
+* **Zoho data refreshes every morning at about 6 AM Eastern.** The top-right pill shows "Zoho data as of today 6:04 AM". Admins can click the pill to update from Zoho now; it takes a couple of minutes.
+* Everything lives in Netlify: the site, the logins, the Zoho keys and the data. There are no GitHub secrets or jobs.
+* Netlify's free plan allows business use. (Vercel's free plan doesn't, which is why this uses Netlify.) A daily update uses about 2 of the plan's 300 free build minutes.
+* The Zoho keys are Netlify environment variables, and the data is in Netlify's private storage. **Nothing sensitive is ever committed to the repo.** Even so, making the repo **private** is recommended.
 
-### One-time setup (about 20 minutes)
+### Netlify settings
 
-**1. Zoho keys** – do steps 1–3 of *Connect it to Zoho Books* above (you need Node 22 on your computer once, for `npm run zoho-token`). Keep the Client ID, Client Secret, and refresh token handy.
+Site configuration → Environment variables:
 
-**2. Create the Netlify site**
-1. Sign up at https://app.netlify.com with your GitHub account (free, no credit card).
-2. **Add new site → Import an existing project → GitHub →** pick `Sales-Dashboard`. Netlify reads `netlify.toml`, so leave the build settings as they are and click **Deploy**.
-3. In the site's **Site configuration → Environment variables**, add the logins, then **Deploys → Trigger deploy**:
-
-   | Key | Value |
-   |---|---|
-   | `DASHBOARD_USER_1` | `sales \| admin \| <a strong password> \| Sales Team` |
-   | `DASHBOARD_USER_2` | `dom \| rep \| <Dom's password> \| Dom Pedota \| Dom Pedota` |
-
-   Format: `username | role | password | Display Name | Zoho salesperson name`. The last field must match the salesperson in Zoho exactly. Add more people as `DASHBOARD_USER_3`, and so on. Changing any of these signs everyone out once.
-4. Note the **Site ID** (Site configuration → General → Site details), and create a **personal access token** (User settings → Applications → Personal access tokens → New access token, no expiry).
-
-**3. Give GitHub the keys** – in the repo: **Settings → Secrets and variables → Actions → New repository secret**, add:
-
-| Secret | Value |
+| Key | Value |
 |---|---|
-| `ZOHO_CLIENT_ID` | from Zoho |
-| `ZOHO_CLIENT_SECRET` | from Zoho |
-| `ZOHO_REFRESH_TOKEN` | from `npm run zoho-token` |
-| `NETLIFY_SITE_ID` | from step 2.4 |
-| `NETLIFY_AUTH_TOKEN` | from step 2.4 |
+| `DASHBOARD_USER_1` | `sales \| admin \| <a strong password> \| Sales Team` |
+| `DASHBOARD_USER_2` | `dom \| rep \| <Dom's password> \| Dom Pedota \| Dom Pedota` |
+| `ZOHO_CLIENT_ID` | from the Zoho API console (Self Client) |
+| `ZOHO_CLIENT_SECRET` | from the Zoho API console |
+| `ZOHO_GRANT_CODE` | a code from the Self Client's **Generate Code** tab (scope below, 10 minutes) |
+| `SYNC_BUILD_HOOK` | the URL of a build hook (Site configuration → Build & deploy → Build hooks) |
 
-**4. First load** – **Actions → Daily Zoho sync → Run workflow**. The first run loads every invoice since Jan 1 last year, about 10–15 minutes (Zoho allows ~100 API calls a minute). Daily runs after that only fetch what changed and take a minute or two.
+Login format: `username | role | password | Display Name | Zoho salesperson name`. The last field must match the salesperson in Zoho exactly. Add more people as `DASHBOARD_USER_3`, and so on. Changing any of these signs everyone out once.
 
-**5. Open your site** (`https://<name>.netlify.app`, which you can rename under Site configuration → Change site name) and send the link to Dom.
+Zoho scope for the grant code:
+```
+ZohoBooks.invoices.READ,ZohoBooks.salesorders.READ,ZohoBooks.purchaseorders.READ,ZohoBooks.expenses.READ
+```
+The grant code expires 10 minutes after you generate it, so trigger a deploy (Deploys → Trigger deploy) right after pasting it. The build swaps it for a permanent key kept in the site's private storage. If the dashboard says the code expired, generate a new one, paste it, and deploy again. (You can also set `ZOHO_REFRESH_TOKEN` directly, from `npm run zoho-token`.)
 
-If a morning update fails, GitHub emails you, the website keeps showing the last good data, and the pill turns red with the error.
+**The first load** brings in every invoice since Jan 1 last year, newest first. Each build loads for up to 12 minutes and the hourly check continues where it left off, so with a lot of history it fills in over an hour or two. Recent months are ready first.
+
+If a morning update fails, the website keeps showing the last good data and the pill turns red with the error. The full log is under Deploys in Netlify.
 
 ### Running it on your own machine instead
 
@@ -126,14 +119,13 @@ If a morning update fails, GitHub emails you, the website keeps showing the last
 server/app.js       API routes and per-user data scoping (shared)
 server/index.js     Long-running server with the daily 6 AM sync
 server/storage.js   Data storage: local file or Netlify Blobs
-netlify/functions/  The hosted API (Netlify Function)
-.github/workflows/  Daily 6 AM Zoho sync job
+netlify/functions/  The hosted API, plus the hourly check that starts the 6 AM sync
 server/zoho.js      Zoho OAuth + throttled API client
 server/sync.js      Incremental sync from Zoho into data/cache.json
 server/metrics.js   Sales / profit / shipping calculations
 server/auth.js      Logins, roles, signed session cookies
 server/demo.js      Sample data for demo mode
 public/             Dashboard UI (HTML/CSS/JS + Chart.js)
-scripts/            add-user, list-salespeople, zoho-token, sync-once, build
+scripts/            add-user, list-salespeople, zoho-token, sync-once (runs in each build), build
 test/               npm test
 ```

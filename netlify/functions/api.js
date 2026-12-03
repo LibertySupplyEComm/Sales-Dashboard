@@ -1,7 +1,9 @@
 'use strict';
 /**
  * Netlify Function serving every /api/* route. Data is read from Netlify Blobs, where the
- * daily GitHub Actions job (.github/workflows/daily-sync.yml) writes it each morning.
+ * site's build writes it (scripts/sync-once.js --build). The hourly scheduled function
+ * (scheduled-sync.mjs) starts that build each morning; admins can also start it with the
+ * sync pill.
  */
 process.env.SERVERLESS = 'true';
 process.env.STORAGE = process.env.STORAGE || 'netlify';
@@ -12,16 +14,23 @@ const config = require('../../server/config');
 const auth = require('../../server/auth');
 const { Store } = require('../../server/sync');
 const { createApp } = require('../../server/app');
+const { triggerBuild } = require('../../server/sync-trigger');
 
 const store = new Store();
 let loaded = false;
 let lastCheck = 0;
+let syncState = {};
+
+async function refresh(force = false) {
+  if (!loaded) { await store.load(); loaded = true; }
+  else if (force || Date.now() - lastCheck > 60 * 1000) await store.refreshIfChanged();
+  else return;
+  lastCheck = Date.now();
+  syncState = (await store.backend.readKey('sync-state')) || {};
+}
 
 async function beforeData() {
-  if (config.demoMode) return;
-  if (!loaded) { await store.load(); loaded = true; lastCheck = Date.now(); return; }
-  // Warm function: re-check at most once a minute whether the morning sync wrote new data.
-  if (Date.now() - lastCheck > 60 * 1000) { lastCheck = Date.now(); await store.refreshIfChanged(); }
+  if (!config.demoMode) await refresh();
 }
 
 if (config.demoMode) {
@@ -33,16 +42,38 @@ if (config.demoMode) {
   }
 }
 
-const syncStatus = () => (config.demoMode
-  ? { state: 'demo', lastSync: store.data.lastSync }
-  : {
-    state: store.data.lastError ? 'error' : store.data.lastSync ? 'scheduled' : 'waiting',
-    lastSync: store.data.lastSync,
-    lastError: store.data.lastError ? store.data.lastError.message : null,
-    canTrigger: false,
-  });
+const hook = process.env.SYNC_BUILD_HOOK;
 
-const handle = serverless(createApp({ store, syncStatus, beforeData }));
+function syncStatus() {
+  if (config.demoMode) return { state: 'demo', lastSync: store.data.lastSync };
+  const triggered = Date.parse(syncState.triggeredAt) || 0;
+  const running = triggered > (Date.parse(syncState.finishedAt) || 0) && Date.now() - triggered < 30 * 60 * 1000;
+  const lastError = syncState.lastError || store.data.lastError;
+  let state = 'waiting';
+  if (running) state = 'syncing';
+  else if (lastError) state = 'error';
+  else if (store.data.lastSync) state = 'scheduled';
+  return {
+    state,
+    message: running ? 'Updating from Zoho…' : '',
+    lastSync: store.data.lastSync,
+    lastError: lastError ? lastError.message : null,
+    partial: store.data.partial || null,
+    connected: !!process.env.ZOHO_CLIENT_ID,
+    canTrigger: !!hook,
+  };
+}
+
+const triggerSync = hook ? () => ({
+  hosted: (async () => {
+    await refresh(true);
+    if (syncStatus().state === 'syncing') return; // one at a time
+    await triggerBuild(hook, (st) => store.backend.writeKey('sync-state', st), syncState, 'Sync now (dashboard)');
+    syncState = (await store.backend.readKey('sync-state')) || {};
+  })(),
+}) : null;
+
+const handle = serverless(createApp({ store, syncStatus, triggerSync, beforeData }));
 
 exports.handler = async (event, context) => {
   if (config.storage === 'netlify' && !config.demoMode) require('@netlify/blobs').connectLambda(event);

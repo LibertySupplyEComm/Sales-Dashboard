@@ -19,11 +19,11 @@ const config = {
 
   // 'file' (local disk) or 'netlify' (Netlify Blobs).
   storage: process.env.STORAGE || 'file',
-  // True inside the Netlify Function: no background sync, data is refreshed by the daily GitHub job.
+  // True inside the Netlify Function: no background sync; the data is refreshed by the site build.
   serverless,
 
   // Run on generated sample data when no Zoho credentials are configured (or when forced).
-  // (The hosted site never holds Zoho keys - the daily GitHub job does - so it isn't demo by default.)
+  // (The hosted site may hold only a grant code, not a refresh token, so it isn't demo by default.)
   demoMode: bool(process.env.DEMO_MODE, !hasZohoCreds && !serverless),
 
   zoho: {
