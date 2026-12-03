@@ -18,7 +18,7 @@ function localParts(date, timeZone) {
 /** state = the "sync-state" document written by scripts/sync-once.js. */
 function shouldTrigger(state, now, { timeZone = 'America/New_York', dailyAt = '06:00' } = {}) {
   const since = (iso) => (iso ? now - Date.parse(iso) : Infinity);
-  if (since(state.triggeredAt) < 20 * 60 * 1000 && !(Date.parse(state.finishedAt) > Date.parse(state.triggeredAt))) {
+  if (since(state.triggeredAt) < 16 * 60 * 1000 && !(Date.parse(state.finishedAt) > Date.parse(state.triggeredAt))) {
     return { trigger: false, reason: 'a sync is already running' };
   }
   if (state.lastError && since(state.finishedAt) < 6 * HOUR) {
@@ -35,7 +35,8 @@ function shouldTrigger(state, now, { timeZone = 'America/New_York', dailyAt = '0
 
 /** Shared secret so only the site itself can start the background sync. */
 function syncKey(env = process.env) {
-  return crypto.createHash('sha256').update(`sales-dashboard-sync:${env.ZOHO_CLIENT_SECRET || ''}:${env.SITE_ID || ''}`).digest('hex');
+  // Only use values every function type sees (SITE_ID isn't set in the newer format).
+  return crypto.createHash('sha256').update(`sales-dashboard-sync:${env.ZOHO_CLIENT_SECRET || ''}`).digest('hex');
 }
 
 function validSyncKey(given, env = process.env) {

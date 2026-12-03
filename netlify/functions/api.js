@@ -50,7 +50,7 @@ if (config.demoMode) {
 function syncStatus() {
   if (config.demoMode) return { state: 'demo', lastSync: store.data.lastSync };
   const triggered = Date.parse(syncState.triggeredAt) || 0;
-  const running = triggered > (Date.parse(syncState.finishedAt) || 0) && Date.now() - triggered < 20 * 60 * 1000;
+  const running = triggered > (Date.parse(syncState.finishedAt) || 0) && Date.now() - triggered < 16 * 60 * 1000; // a background run lasts at most 15 min
   const lastError = syncState.lastError || store.data.lastError;
   let state = 'waiting';
   if (running) state = 'syncing';

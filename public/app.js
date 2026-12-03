@@ -207,7 +207,7 @@ function renderSync(sync) {
   const stale = sync.lastSync && Date.now() - Date.parse(sync.lastSync) > 30 * 3600 * 1000;
   let cls = sync.state; let text;
   if (sync.state === 'demo') text = 'Demo data';
-  else if (sync.state === 'syncing') text = sync.progress ? `Syncing Zoho… ${sync.progress.done}/${sync.progress.total}` : `Syncing Zoho… ${sync.message || ''}`;
+  else if (sync.state === 'syncing') text = sync.progress ? `Syncing Zoho… ${sync.progress.done}/${sync.progress.total}` : 'Updating from Zoho…';
   else if (sync.state === 'error') text = 'Zoho sync error';
   else if (!sync.lastSync) text = 'Waiting for first Zoho sync';
   else if (sync.partial) text = `Loading Zoho history… ${sync.partial.remaining} invoices to go`;

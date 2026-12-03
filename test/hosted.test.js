@@ -87,7 +87,7 @@ test('sync with a time limit loads newest invoices first and resumes next run', 
 });
 
 test('background sync only starts with the site\'s own key', () => {
-  const env = { ZOHO_CLIENT_SECRET: 's', SITE_ID: 'site' };
+  const env = { ZOHO_CLIENT_SECRET: 's' };
   assert.equal(validSyncKey(syncKey(env), env), true);
   assert.equal(validSyncKey('nope', env), false);
   assert.equal(validSyncKey(undefined, env), false);
