@@ -22,18 +22,23 @@ exports.handler = async (event) => {
   if (process.env.STORAGE === 'netlify') connectLambda(event);
   const headers = Object.fromEntries(Object.entries(event.headers || {}).map(([k, v]) => [k.toLowerCase(), v]));
   const store = new Store();
+  // This run's own copy of the sync-state document. Storage reads here can lag behind recent
+  // writes, so after reading it once we only ever write our copy back.
+  let state = {};
+  try { state = (await store.backend.readKey('sync-state')) || {}; } catch (_) { /* start fresh */ }
   const note = async (fields) => {
-    try {
-      const prev = (await store.backend.readKey('sync-state')) || {};
-      await store.backend.writeKey('sync-state', { ...prev, ...fields });
-    } catch (err) { console.error('[sync] could not write sync-state:', err.message); }
+    Object.assign(state, fields);
+    try { await store.backend.writeKey('sync-state', state); } catch (err) { console.error('[sync] could not write sync-state:', err.message); }
   };
   if (!validSyncKey(headers['x-sync-key'])) {
     await note({ rejectedAt: new Date().toISOString() });
     return { statusCode: 403, body: 'Forbidden' };
   }
   const chained = headers['x-sync-chain'] === '1';
-  await note({ startedAt: new Date().toISOString(), running: { message: 'Starting', at: new Date().toISOString() } });
+  const now = new Date().toISOString();
+  // The request that started us may not be visible in our (lagging) read yet.
+  const triggeredAt = Date.parse(state.triggeredAt) > (Date.parse(state.finishedAt) || 0) ? state.triggeredAt : now;
+  await note({ triggeredAt, startedAt: now, running: { message: 'Starting', at: now } });
 
   let result;
   try {
@@ -41,7 +46,7 @@ exports.handler = async (event) => {
     // reads (they can lag up to ~60 seconds here).
     if (chained) await sleep(65 * 1000);
     await store.load();
-    result = await runSync({ store, budgetSec: Number(process.env.SYNC_TIME_BUDGET_SEC || 720) });
+    result = await runSync({ store, state, budgetSec: Number(process.env.SYNC_TIME_BUDGET_SEC || 720) });
   } catch (err) {
     console.error('[sync] crashed:', err);
     await note({ lastError: { message: `Sync crashed: ${err.message}`, at: new Date().toISOString() }, finishedAt: new Date().toISOString(), running: null });
