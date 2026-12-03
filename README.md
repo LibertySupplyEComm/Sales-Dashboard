@@ -70,9 +70,29 @@ npm run add-user -- --username dom --role rep --name "Dom Pedota" --salesperson 
 
 You'll be prompted for a password (8+ characters). Run the same command again to reset a password. Users are stored in `data/users.json` with bcrypt-hashed passwords.
 
-## Hosting
+## Free hosting on Render
 
-So Dom can reach it from anywhere, run it on any Node 18+ host with a persistent disk for the `data/` folder (a small VPS, Render, Railway, a Windows/Mac machine in the office, etc.). Put it behind HTTPS and set `SECURE_COOKIES=true`. The `data/` folder holds the Zoho cache, users, and session key. Don't commit it (it's git-ignored).
+The repo includes a `render.yaml`, so Render can set everything up from it.
+
+1. **Get the Zoho keys first** (steps 1–3 of *Connect it to Zoho Books* above). You need Node on your own computer once, to run `npm run zoho-token`.
+2. Sign up at https://render.com with your GitHub account (no credit card needed for the free plan).
+3. **New + → Blueprint →** choose the `Sales-Dashboard` repo. Render reads `render.yaml` and asks for these values:
+   * `ZOHO_CLIENT_ID`, `ZOHO_CLIENT_SECRET`, `ZOHO_REFRESH_TOKEN`
+   * `DASHBOARD_USER_1` = `sales | admin | <a strong password> | Sales Team`
+   * `DASHBOARD_USER_2` = `dom | rep | <Dom's password> | Dom Pedota | Dom Pedota`
+
+   The last field must match the salesperson name in Zoho exactly. Add more people later under **Environment** as `DASHBOARD_USER_3`, `DASHBOARD_USER_4`, and so on. Changing a password = edit the value and save.
+4. Click **Apply**. In a couple of minutes you get a URL like `https://liberty-sales-dashboard.onrender.com`. Send that to Dom.
+5. **Keep it awake (important).** Free Render sites go to sleep after 15 minutes with no visitors. Waking up takes about a minute, and the Zoho data has to reload (several minutes). To prevent this, create a free monitor at https://uptimerobot.com (HTTP, every 5 minutes) pointing at `https://<your-url>/healthz`. Render's free 750 hours/month is enough to stay on 24/7.
+
+What to expect on the free plan:
+* After a redeploy or restart, the dashboard reloads its data from Zoho. The current month appears first, and the rest fills in within ~10 minutes.
+* Logins in `DASHBOARD_USER_*` survive restarts. Users added with `npm run add-user` do **not** on Render, so use the environment variables there.
+* If you outgrow it, Render's cheapest paid plan removes the sleep and adds a persistent disk. No code changes are needed.
+
+### Other hosts
+
+Any Node 18+ host works. On a server with a persistent disk (VPS, office PC, Render paid), you can also manage logins with `npm run add-user`, and data survives restarts. Always use HTTPS and set `SECURE_COOKIES=true`.
 
 ## Project layout
 

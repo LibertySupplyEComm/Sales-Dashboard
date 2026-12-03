@@ -37,7 +37,7 @@ if (config.demoMode) {
   syncer = new Syncer(new ZohoClient(), store);
   syncer.sync();
   setInterval(() => syncer.sync(), config.sync.intervalMinutes * 60 * 1000);
-  if (!auth.loadUsers().length) console.warn('[auth] No users yet. Create one with: npm run add-user -- --username sales --role admin');
+  if (!auth.loadUsers().length) console.warn('[auth] No users yet. Set DASHBOARD_USER_1 (see README) or run: npm run add-user -- --username sales --role admin');
 }
 
 function syncStatus() {
@@ -62,6 +62,8 @@ function scopeFor(req) {
 
 // ---------------------------------------------------------------- API
 
+// Unauthenticated health check for the host and uptime monitors (reveals nothing).
+app.get('/healthz', (_req, res) => res.json({ ok: true }));
 app.get('/api/public', (_req, res) => res.json({ demo: config.demoMode }));
 app.post('/api/login', auth.login);
 app.post('/api/logout', auth.logout);

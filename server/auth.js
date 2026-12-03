@@ -1,6 +1,10 @@
 'use strict';
 /**
- * Users live in data/users.json (managed with `npm run add-user`). Passwords are bcrypt-hashed.
+ * Users come from two places:
+ *   - DASHBOARD_USER_1, DASHBOARD_USER_2, ... environment variables (for hosts like Render whose
+ *     disk is wiped on restart). Format:  username | role | password | Display Name | Zoho salesperson
+ *   - data/users.json, managed with `npm run add-user` (bcrypt-hashed).
+ * If the same username is in both, the environment variable wins.
  * Sessions are HMAC-signed, http-only cookies - no session store needed.
  *
  * Roles:
@@ -17,8 +21,34 @@ const config = require('./config');
 const usersFile = path.join(config.dataDir, config.demoMode ? 'users.demo.json' : 'users.json');
 const COOKIE = 'sd_session';
 
-function loadUsers() {
+/** Parse DASHBOARD_USER_* env vars once at startup (passwords are hashed in memory). */
+function parseEnvUsers(env = process.env) {
+  const out = [];
+  const keys = Object.keys(env).filter((k) => /^DASHBOARD_USER_\w+$/.test(k)).sort();
+  for (const key of keys) {
+    const [username, role, password, name, salesperson] = String(env[key]).split('|').map((s) => s.trim());
+    const problem = !username ? 'missing username'
+      : !['admin', 'rep'].includes((role || '').toLowerCase()) ? 'role must be admin or rep'
+        : !password || password.length < 8 ? 'password must be at least 8 characters'
+          : role.toLowerCase() === 'rep' && !salesperson ? 'a rep needs their Zoho salesperson name (5th field)' : '';
+    if (problem) { console.warn(`[auth] Ignoring ${key}: ${problem}`); continue; }
+    out.push({
+      username, role: role.toLowerCase(), name: name || username,
+      salesperson_name: salesperson || '', salesperson_id: '',
+      hash: bcrypt.hashSync(password, 10),
+    });
+  }
+  return out;
+}
+const envUsers = config.demoMode ? [] : parseEnvUsers();
+
+function loadFileUsers() {
   try { return JSON.parse(fs.readFileSync(usersFile, 'utf8')); } catch (_) { return []; }
+}
+
+function loadUsers() {
+  const names = new Set(envUsers.map((u) => u.username.toLowerCase()));
+  return [...envUsers, ...loadFileUsers().filter((u) => !names.has(u.username.toLowerCase()))];
 }
 
 function saveUsers(users) {
@@ -30,7 +60,7 @@ function upsertUser({ username, password, name, role, salesperson_name, salesper
   if (!username || !password) throw new Error('username and password are required');
   if (!['admin', 'rep'].includes(role)) throw new Error('role must be "admin" or "rep"');
   if (role === 'rep' && !salesperson_name && !salesperson_id) throw new Error('a rep needs --salesperson (their Zoho salesperson name)');
-  const users = loadUsers().filter((u) => u.username.toLowerCase() !== username.toLowerCase());
+  const users = loadFileUsers().filter((u) => u.username.toLowerCase() !== username.toLowerCase());
   users.push({
     username, name: name || username, role,
     salesperson_name: salesperson_name || '', salesperson_id: salesperson_id || '',
@@ -134,4 +164,4 @@ function requireAdmin(req, res, next) {
   next();
 }
 
-module.exports = { loadUsers, upsertUser, login, logout, authenticate, requireUser, requireAdmin };
+module.exports = { parseEnvUsers, loadUsers, upsertUser, login, logout, authenticate, requireUser, requireAdmin };
