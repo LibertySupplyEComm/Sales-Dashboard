@@ -256,3 +256,6 @@ td.muted, .muted { color: var(--text-secondary); }
 .segmented.small button { padding: 4px 10px; font-size: 12px; }
 .card-head #trend-view { margin-left: auto; }
 .card-head #trend-view + .right { margin-left: 0; }
+.kpi.clickable { cursor: pointer; transition: border-color 0.15s, transform 0.15s; }
+.kpi.clickable:hover, .kpi.clickable:focus-visible { border-color: var(--accent); transform: translateY(-1px); outline: none; }
+.kpi.clickable .label::after { content: "›"; margin-left: auto; font-size: 16px; opacity: 0.6; }

@@ -361,6 +361,10 @@ function dashboard(model, scope, period, today = todayIn()) {
     customers,
     invoices: cur.slice().sort((a, b) => (a.date < b.date ? 1 : -1)).map(invoiceRow),
     openOrders: openSOs.slice(0, 200),
+    heldInvoices: drafts.slice().sort((a, b) => (a.date < b.date ? 1 : -1)).map((i) => ({
+      id: i.id, number: i.number, date: i.date, customer_id: i.customer_id, customer: i.customer_name, rep: i.salesperson_name,
+      sales: i.sales, so_numbers: (i.salesorders || []).map((x) => x.number),
+    })),
     receivables: overdue.sort((a, b) => b.balance - a.balance).slice(0, 100).map(invoiceRow),
     costCoverage: coverage,
     shippingExpenses: isCompany ? model.expenses.filter((e) => inRange(e.date, period.start, period.end)).sort((a, b) => (a.date < b.date ? 1 : -1)) : [],

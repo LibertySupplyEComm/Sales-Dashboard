@@ -76,8 +76,9 @@ function delta(cur, prev, { invert = false, isPct = false } = {}) {
   return `<span class="delta ${good ? 'up' : 'down'}" aria-label="${change > 0 ? 'up' : 'down'} ${txt}">${change > 0 ? '▲' : '▼'} ${txt}</span>`;
 }
 
-function tile({ label, value, meta = '', accent = '--series-1', iconName = 'dollar', hero = false, title = '' }) {
-  return `<div class="kpi${hero ? ' hero' : ''}" style="--accent:var(${accent})" title="${esc(title)}">
+function tile({ label, value, meta = '', accent = '--series-1', iconName = 'dollar', hero = false, title = '', action = '' }) {
+  const act = action ? ` data-action="${action}" role="button" tabindex="0"` : '';
+  return `<div class="kpi${hero ? ' hero' : ''}${action ? ' clickable' : ''}" style="--accent:var(${accent})" title="${esc(title || (action ? 'Click for details' : ''))}"${act}>
     <div class="label"><span class="icon">${icon(iconName)}</span>${esc(label)}</div>
     <div class="value tabnum">${value}</div>
     <div class="meta">${meta}</div>
@@ -287,8 +288,8 @@ function renderOverview() {
     tile({ label: 'Profit after shipping', value: money(kpi.netAfterShipping), meta: `${delta(kpi.netAfterShipping, prev.netAfterShipping)} <span>GP − shipping</span>`, accent: '--series-7', iconName: 'profit' }),
     tile({ label: 'Invoices', value: kpi.invoices.toLocaleString(), meta: `${delta(kpi.invoices, prev.invoices)} <span>avg ${money(kpi.avgInvoice)}</span>`, accent: '--series-5', iconName: 'receipt' }),
     tile({ label: 'Active accounts', value: kpi.customers.toLocaleString(), meta: `of ${kpi.accounts} total · ${kpi.atRiskCount} at risk`, accent: '--series-3', iconName: 'accounts' }),
-    tile({ label: 'Open order backlog', value: money(kpi.backlog), meta: `${kpi.backlogCount} confirmed sales orders`, accent: '--series-4', iconName: 'orders' }),
-    tile({ label: 'Held invoices', value: money(kpi.draftValue), meta: `${kpi.draftCount} draft invoice${kpi.draftCount === 1 ? '' : 's'} · not billed yet`, accent: '--series-6', iconName: 'draft' }),
+    tile({ label: 'Open order backlog', value: money(kpi.backlog), meta: `${kpi.backlogCount} confirmed sales orders`, accent: '--series-4', iconName: 'orders', action: 'backlog' }),
+    tile({ label: 'Held invoices', value: money(kpi.draftValue), meta: `${kpi.draftCount} draft invoice${kpi.draftCount === 1 ? '' : 's'} · not billed yet`, accent: '--series-6', iconName: 'draft', action: 'held' }),
     tile({ label: 'A/R outstanding', value: money(kpi.arOutstanding), meta: kpi.arOverdue > 0 ? `<span class="chip bad">${icon('alert').replace('<svg', '<svg width="11" height="11"')} ${money(kpi.arOverdue)} overdue</span>` : '<span class="chip good">nothing overdue</span>', accent: '--series-8', iconName: 'clock' }),
   ].join('');
 
@@ -503,8 +504,8 @@ function renderShipping() {
 function renderOrders() {
   const { kpi, openOrders, receivables, scope } = state.data;
   $('#orders-kpis').innerHTML = [
-    tile({ label: 'Open order backlog', value: money(kpi.backlog), meta: `${kpi.backlogCount} confirmed sales orders to invoice`, accent: '--series-4', iconName: 'orders' }),
-    tile({ label: 'Held invoices', value: money(kpi.draftValue), meta: `${kpi.draftCount} drafts not yet billed · not counted in sales`, accent: '--series-7', iconName: 'draft' }),
+    tile({ label: 'Open order backlog', value: money(kpi.backlog), meta: `${kpi.backlogCount} confirmed sales orders to invoice`, accent: '--series-4', iconName: 'orders', action: 'backlog' }),
+    tile({ label: 'Held invoices', value: money(kpi.draftValue), meta: `${kpi.draftCount} drafts not yet billed · not counted in sales`, accent: '--series-7', iconName: 'draft', action: 'held' }),
     tile({ label: 'A/R outstanding', value: money(kpi.arOutstanding), meta: 'all open invoices', accent: '--series-1', iconName: 'clock' }),
     tile({ label: 'Overdue', value: money(kpi.arOverdue), meta: `${kpi.overdueCount} invoices past due`, accent: '--series-8', iconName: 'alert' }),
   ].join('');
@@ -596,6 +597,60 @@ async function openCustomer(id) {
   ], d.invoices, { limit: 60 });
 }
 
+// ------------------------------------------------------------------ backlog / held breakdown
+function openDrawer(html) {
+  $('#drawer-body').innerHTML = html;
+  $('#drawer').classList.add('open'); $('#drawer-backdrop').classList.add('open');
+  $('#drawer').setAttribute('aria-hidden', 'false');
+}
+
+function openBreakdown(kind) {
+  const { kpi, scope } = state.data;
+  const backlog = kind === 'backlog';
+  const rows = backlog ? state.data.openOrders : (state.data.heldInvoices || []);
+  const amt = (r) => (backlog ? r.backlog : r.sales);
+  const cust = (r) => (backlog ? r.customer_name : r.customer);
+  const rep = (r) => (backlog ? r.salesperson_name : r.rep);
+
+  // Totals per customer, biggest first.
+  const byCust = new Map();
+  for (const r of rows) {
+    const k = r.customer_id;
+    const c = byCust.get(k) || { customer_id: k, customer: cust(r), count: 0, amount: 0 };
+    c.count++; c.amount += amt(r); byCust.set(k, c);
+  }
+  const custRows = [...byCust.values()].sort((a, b) => b.amount - a.amount);
+
+  openDrawer(`
+    <h2>${backlog ? 'Open order backlog' : 'Held invoices'}</h2>
+    <div class="muted" style="margin-bottom:16px">${backlog
+    ? `${money2(kpi.backlog)} across ${kpi.backlogCount} confirmed sales orders still to invoice`
+    : `${money2(kpi.draftValue)} across ${kpi.draftCount} draft invoices not billed yet`} · ${custRows.length} customer${custRows.length === 1 ? '' : 's'}</div>
+    <div class="card" style="margin-bottom:14px"><div class="card-head"><h2>By customer</h2></div><div class="table-wrap" id="bd-cust"></div></div>
+    <div class="card"><div class="card-head"><h2>${backlog ? 'Sales orders' : 'Draft invoices'}</h2></div><div class="table-wrap" id="bd-rows"></div></div>`);
+
+  table($('#bd-cust'), `bd-cust-${kind}`, [
+    { key: 'customer', label: 'Customer', cls: 'name', render: (r) => esc(r.customer) },
+    { key: 'count', label: backlog ? 'Orders' : 'Invoices', num: true },
+    { key: 'amount', label: backlog ? 'To invoice' : 'Amount', num: true, render: (r) => money2(r.amount) },
+  ], custRows, { onRow: (r) => openCustomer(r.customer_id), empty: 'Nothing here right now.' });
+
+  table($('#bd-rows'), `bd-rows-${kind}`, backlog ? [
+    { key: 'number', label: 'SO', cls: 'name' },
+    { key: 'date', label: 'Date', render: (r) => `<span class="muted">${fmtDate(r.date)}</span>` },
+    { key: 'customer_name', label: 'Customer', render: (r) => esc(r.customer_name) },
+    ...(scope.isCompany ? [{ key: 'salesperson_name', label: 'Rep', render: (r) => `<span class="muted">${esc(rep(r) || '—')}</span>` }] : []),
+    { key: 'backlog', label: 'To invoice', num: true, render: (r) => `${money2(r.backlog)}${r.invoiced_amount > 0 ? `<div class="muted" style="font-size:11px">of ${money2(r.total)}</div>` : ''}` },
+  ] : [
+    { key: 'number', label: 'Invoice', cls: 'name' },
+    { key: 'date', label: 'Date', render: (r) => `<span class="muted">${fmtDate(r.date)}</span>` },
+    { key: 'customer', label: 'Customer', render: (r) => esc(r.customer) },
+    ...(scope.isCompany ? [{ key: 'rep', label: 'Rep', render: (r) => `<span class="muted">${esc(r.rep || '—')}</span>` }] : []),
+    { key: 'so_numbers', label: 'SO', render: (r) => `<span class="muted">${esc((r.so_numbers || []).join(', ') || '—')}</span>`, sort: (r) => (r.so_numbers || []).join() },
+    { key: 'sales', label: 'Amount', num: true, render: (r) => money2(r.sales) },
+  ], rows, { onRow: (r) => openCustomer(r.customer_id), empty: 'Nothing here right now.' });
+}
+
 function closeDrawer() {
   $('#drawer').classList.remove('open'); $('#drawer-backdrop').classList.remove('open');
   $('#drawer').setAttribute('aria-hidden', 'true');
@@ -645,6 +700,8 @@ async function init() {
   $('#acct-filter').addEventListener('change', renderAccounts);
   $('#inv-search').addEventListener('input', renderProfit);
   $('#drawer-close').addEventListener('click', closeDrawer);
+  document.addEventListener('click', (e) => { const t = e.target.closest('.kpi[data-action]'); if (t) openBreakdown(t.dataset.action); });
+  document.addEventListener('keydown', (e) => { const t = e.target.closest && e.target.closest('.kpi[data-action]'); if (t && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); openBreakdown(t.dataset.action); } });
   $('#drawer-backdrop').addEventListener('click', closeDrawer);
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeDrawer(); });
   document.querySelectorAll('[data-goto]').forEach((b) => b.addEventListener('click', () => go(b.dataset.goto)));
