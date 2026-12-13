@@ -11,13 +11,14 @@ const { buildPnl, classify } = require('../server/pnl');
 test('expense accounts land on the right P&L line', () => {
   assert.deepStrictEqual(classify('Shipping & postage'), { line: 'shipping' });
   assert.deepStrictEqual(classify('Cost of labor - COGS'), { line: 'labor' });
-  assert.strictEqual(classify('Cost of Goods Sold').line, 'excluded');
+  assert.strictEqual(classify('Cost of Goods Sold').group, 'Other');
+  assert.strictEqual(classify('Purchases').group, 'Other');
   assert.strictEqual(classify('Furniture and Equipment').line, 'excluded');
   assert.strictEqual(classify('Rent').group, 'Rent & facilities');
   assert.strictEqual(classify('Fuel/Mileage Expenses').group, 'Vehicles & travel');
   assert.strictEqual(classify('Vehicle expenses').group, 'Vehicles & travel');
   assert.strictEqual(classify('Software & apps').group, 'Phone, internet & software');
-  assert.strictEqual(classify('Some New Account').group, 'Taxes & other');
+  assert.strictEqual(classify('Some New Account').group, 'Taxes & general');
 });
 
 test('monthly P&L: revenue − product cost − shipping − labor = gross profit; − operating expenses = net', () => {
@@ -37,8 +38,19 @@ test('monthly P&L: revenue − product cost − shipping − labor = gross profi
   assert.strictEqual(nov.month, '2026-11-01');
   assert.strictEqual(nov.revenue, 10000);
   assert.strictEqual(nov.grossProfit, 10000 - 6000 - 500 - 1200);
-  assert.strictEqual(nov.opex, 2000);
-  assert.strictEqual(nov.netProfit, 2300 - 2000);
-  assert.deepStrictEqual(nov.excluded.map((x) => x.account), ['Furniture and Equipment', 'Cost of Goods Sold']);
+  assert.strictEqual(nov.opex, 2035); // includes the $35 Cost of Goods Sold entry, on "Other"
+  assert.strictEqual(nov.netProfit, 2300 - 2035);
+  assert.strictEqual(nov.opexGroups.find((g) => g.group === 'Other').amount, 35);
+  assert.deepStrictEqual(nov.excluded.map((x) => x.account), ['Furniture and Equipment']);
   assert.strictEqual(nov.partial, false);
+});
+
+test('an expense split across accounts in Zoho counts on each account', () => {
+  const metrics = require('../server/metrics');
+  const store = { version: Math.random(), data: { invoices: {}, salesorders: {}, purchaseorders: {}, expenses: {
+    e1: { id: 'e1', date: '2026-12-06', account_name: 'Itemized', amount: 522.99, split: [{ account_name: 'Heating & cooling', amount: 515 }, { account_name: 'Bank fees & service charges', amount: 7.99 }] },
+  } } };
+  const m = metrics.buildModel(store);
+  const dec = buildPnl(m, '2026-12-13', 1).months[0];
+  assert.deepStrictEqual(dec.opexGroups.map((g) => [g.group, g.amount]), [['Rent & facilities', 515], ['Bank & payment fees', 7.99]]);
 });

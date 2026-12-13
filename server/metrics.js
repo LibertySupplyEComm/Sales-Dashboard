@@ -186,11 +186,19 @@ function buildModel(store, cfg = config.metrics) {
     reps[key] = reps[key] || { key, id: inv.salesperson_id, name: inv.salesperson_name };
   }
 
+  // Expenses split across accounts count once per account; the split is scaled to the
+  // expense's pre-tax amount.
+  const allExpenses = Object.values(data.expenses).flatMap((e) => {
+    if (!e.split || !e.split.length) return [e];
+    const sum = e.split.reduce((a, l) => a + l.amount, 0);
+    return e.split.map((l, i) => ({ ...e, id: `${e.id}:${i}`, account_name: l.account_name, amount: sum ? r2(e.amount * (l.amount / sum)) : 0 }));
+  });
+
   const model = {
     invoices: included, drafts, salesorders, purchaseorders, unlinkedPOs,
     // Shipping & postage only (the dashboard); allExpenses feeds the admin P&L.
-    expenses: Object.values(data.expenses).filter((e) => isShipping(e.account_name)),
-    allExpenses: Object.values(data.expenses),
+    expenses: allExpenses.filter((e) => isShipping(e.account_name)),
+    allExpenses,
     reps: Object.values(reps).sort((a, b) => a.name.localeCompare(b.name)),
     lastSync: data.lastSync,
   };

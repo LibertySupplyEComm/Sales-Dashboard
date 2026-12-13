@@ -127,7 +127,14 @@ function normalizeExpense(e) {
     amount: num(e.bcy_total_without_tax ?? e.bcy_total ?? e.total),
     description: e.description || '',
     vendor_name: e.vendor_name || '',
+    modified: e.last_modified_time || '',
   };
+}
+
+/** Accounts of an expense split across several accounts (GET /expenses/:id line items). */
+function expenseSplit(d) {
+  return (d.line_items || []).map((l) => ({ account_name: l.account_name, amount: num(l.amount ?? l.item_total) }))
+    .filter((l) => l.account_name && l.amount);
 }
 
 /**
@@ -338,7 +345,18 @@ class Syncer {
     // All expenses: shipping & postage for the dashboard, everything for the P&L.
     this.set('Loading expenses');
     const expenses = {};
-    for (const e of await zoho.listAll('/expenses', 'expenses', { date_start: start })) expenses[String(e.expense_id)] = normalizeExpense(e);
+    for (const e of await zoho.listAll('/expenses', 'expenses', { date_start: start })) {
+      const x = normalizeExpense(e);
+      // "Itemized" = split across accounts: read the split (once per change).
+      if (/^itemi[sz]ed$/i.test(String(x.account_name).trim())) {
+        const old = store.data.expenses[x.id];
+        if (old && old.modified === x.modified && old.split) x.split = old.split;
+        else {
+          try { x.split = expenseSplit((await zoho.get(`/expenses/${x.id}`)).expense || {}); } catch (err) { console.warn(`[sync] expense ${x.id}: ${err.message}`); }
+        }
+      }
+      expenses[x.id] = x;
+    }
     store.data.expenses = expenses;
 
     const costsLeft = await this.traceCosts();
@@ -361,5 +379,5 @@ class Syncer {
 }
 
 module.exports = {
-  Store, Syncer, needsCostTrace, normalizeInvoice, normalizeSalesOrder, normalizePurchaseOrder, normalizeExpense, soNumbersIn, addMonths,
+  expenseSplit, Store, Syncer, needsCostTrace, normalizeInvoice, normalizeSalesOrder, normalizePurchaseOrder, normalizeExpense, soNumbersIn, addMonths,
 };

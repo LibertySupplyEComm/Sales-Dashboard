@@ -10,10 +10,10 @@
  * − Operating expenses Zoho expenses, grouped by account
  * = Net profit
  *
- * Zoho's own "Cost of Goods Sold" accounts are left out: product cost already comes from
- * purchase orders, so counting them too would count goods twice. Asset purchases (equipment,
- * vehicles) and loan / owner transfers aren't expenses and are left out as well. Both are
- * listed under "Not counted" so nothing disappears silently.
+ * Expenses booked to Zoho's "Cost of Goods Sold" accounts (purchases made outside a PO) are
+ * counted on an "Other" line. Asset purchases (equipment, vehicles) and loan / owner transfers
+ * aren't expenses and are left out, listed under "Not counted" so nothing disappears silently.
+ * Expenses split across several accounts in Zoho ("Itemized") are counted per account.
  */
 const config = require('./config');
 const { addMonths } = require('./sync');
@@ -33,12 +33,15 @@ const GROUPS = [
   ['Insurance', ['insurance', 'liability insurance', 'property insurance', 'business insurance']],
   ['Professional services', ['legal & accounting services', 'consultant expense']],
   ['Bank & payment fees', ['merchant account fees', 'zoho payments fees', 'quickbooks payments fees', 'bank fees & service charges', 'bank fees and charges', 'credit card charges', 'commissions & fees', 'interest paid']],
-  ['Taxes & other', ['taxes paid', 'property taxes', 'tax paid expense', 'memberships & subscriptions', 'continuing education', 'general business expenses', 'depreciation expense', 'depreciation expenses', 'amortization expenses', 'bad debt', 'penalties & settlements', 'exchange gain or loss', 'other expenses', 'uncategorized', 'uncategorized expense']],
+  ['Taxes & general', ['taxes paid', 'property taxes', 'tax paid expense', 'memberships & subscriptions', 'continuing education', 'general business expenses', 'depreciation expense', 'depreciation expenses', 'amortization expenses', 'bad debt', 'penalties & settlements', 'exchange gain or loss', 'other expenses', 'uncategorized', 'uncategorized expense']],
+  // Purchases booked straight to Zoho's Cost of Goods Sold accounts (not on a PO).
+  ['Other', []],
 ];
 const GROUP_OF = Object.fromEntries(GROUPS.flatMap(([g, accts]) => accts.map((a) => [a, g])));
 const LABOR = new Set(['cost of labor - cogs', 'cost of labor', 'contract labor']);
-// Already in product cost: purchase orders carry the cost of goods.
-const IN_PRODUCT_COST = new Set(['cost of goods sold', 'equipment rental - cogs', 'freight in - cogs', 'other', 'inventory shrinkage', 'fifo', 'purchases', 'purchase discounts']);
+// Zoho Cost of Goods Sold accounts. Product cost comes from POs, so entries here are
+// purchases made outside a PO: counted on their own line, "Other".
+const ZOHO_COGS = new Set(['cost of goods sold', 'equipment rental - cogs', 'freight in - cogs', 'other', 'inventory shrinkage', 'fifo', 'purchases', 'purchase discounts']);
 // Not expenses: buying assets, paying down loans, owner money.
 const NOT_EXPENSE_RE = /\b(furniture|equipment$|machinery|vehicle$|vehicles$|computer|fixed asset|loan|owner|draw|equity|transfer|credit card payment|security deposit|prepaid)\b/i;
 
@@ -47,10 +50,10 @@ function classify(accountName, shippingAccounts = config.sync.shippingExpenseAcc
   const k = key(accountName);
   if (shippingAccounts.some((a) => key(a) === k)) return { line: 'shipping' };
   if (LABOR.has(k)) return { line: 'labor' };
-  if (IN_PRODUCT_COST.has(k)) return { line: 'excluded', reason: 'Already in product cost (POs)' };
+  if (ZOHO_COGS.has(k)) return { line: 'opex', group: 'Other' };
   if (GROUP_OF[k]) return { line: 'opex', group: GROUP_OF[k] };
   if (NOT_EXPENSE_RE.test(k)) return { line: 'excluded', reason: 'Asset purchase or transfer, not an expense' };
-  return { line: 'opex', group: 'Taxes & other' };
+  return { line: 'opex', group: 'Taxes & general' };
 }
 
 const monthEnd = (m) => {
