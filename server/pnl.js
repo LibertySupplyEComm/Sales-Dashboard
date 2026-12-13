@@ -11,8 +11,8 @@
  * = Net profit
  *
  * Expenses booked to Zoho's "Cost of Goods Sold" accounts (purchases made outside a PO) are
- * counted on an "Other" line. Asset purchases (equipment, vehicles) and loan / owner transfers
- * aren't expenses and are left out, listed under "Not counted" so nothing disappears silently.
+ * counted on an "Other" line. Asset purchases (equipment, vehicles) count on "Equipment &
+ * assets", and loan / owner / transfer accounts on "Other": every Zoho expense is counted.
  * Expenses split across several accounts in Zoho ("Itemized") are counted per account.
  */
 const config = require('./config');
@@ -34,7 +34,8 @@ const GROUPS = [
   ['Professional services', ['legal & accounting services', 'consultant expense']],
   ['Bank & payment fees', ['merchant account fees', 'zoho payments fees', 'quickbooks payments fees', 'bank fees & service charges', 'bank fees and charges', 'credit card charges', 'commissions & fees', 'interest paid']],
   ['Taxes & general', ['taxes paid', 'property taxes', 'tax paid expense', 'memberships & subscriptions', 'continuing education', 'general business expenses', 'depreciation expense', 'depreciation expenses', 'amortization expenses', 'bad debt', 'penalties & settlements', 'exchange gain or loss', 'other expenses', 'uncategorized', 'uncategorized expense']],
-  // Purchases booked straight to Zoho's Cost of Goods Sold accounts (not on a PO).
+  ['Equipment & assets', []],
+  // Purchases booked straight to Zoho's Cost of Goods Sold accounts (not on a PO), loans, transfers.
   ['Other', []],
 ];
 const GROUP_OF = Object.fromEntries(GROUPS.flatMap(([g, accts]) => accts.map((a) => [a, g])));
@@ -42,8 +43,9 @@ const LABOR = new Set(['cost of labor - cogs', 'cost of labor', 'contract labor'
 // Zoho Cost of Goods Sold accounts. Product cost comes from POs, so entries here are
 // purchases made outside a PO: counted on their own line, "Other".
 const ZOHO_COGS = new Set(['cost of goods sold', 'equipment rental - cogs', 'freight in - cogs', 'other', 'inventory shrinkage', 'fifo', 'purchases', 'purchase discounts']);
-// Not expenses: buying assets, paying down loans, owner money.
-const NOT_EXPENSE_RE = /\b(furniture|equipment$|machinery|vehicle$|vehicles$|computer|fixed asset|loan|owner|draw|equity|transfer|credit card payment|security deposit|prepaid)\b/i;
+// Asset purchases (equipment, vehicles) and money moves (loans, owner draws, transfers):
+// counted too, on their own lines, so the P&L shows every dollar that went out.
+const ASSET_RE = /\b(furniture|equipment$|machinery|vehicle$|vehicles$|computer|fixed asset)\b/i;
 
 /** Where an expense account goes in the P&L. */
 function classify(accountName, shippingAccounts = config.sync.shippingExpenseAccounts) {
@@ -52,7 +54,8 @@ function classify(accountName, shippingAccounts = config.sync.shippingExpenseAcc
   if (LABOR.has(k)) return { line: 'labor' };
   if (ZOHO_COGS.has(k)) return { line: 'opex', group: 'Other' };
   if (GROUP_OF[k]) return { line: 'opex', group: GROUP_OF[k] };
-  if (NOT_EXPENSE_RE.test(k)) return { line: 'excluded', reason: 'Asset purchase or transfer, not an expense' };
+  if (ASSET_RE.test(k)) return { line: 'opex', group: 'Equipment & assets' };
+  if (/\b(loan|owner|draw|equity|transfer|credit card payment|security deposit|prepaid)\b/i.test(k)) return { line: 'opex', group: 'Other' };
   return { line: 'opex', group: 'Taxes & general' };
 }
 

@@ -13,7 +13,7 @@ test('expense accounts land on the right P&L line', () => {
   assert.deepStrictEqual(classify('Cost of labor - COGS'), { line: 'labor' });
   assert.strictEqual(classify('Cost of Goods Sold').group, 'Other');
   assert.strictEqual(classify('Purchases').group, 'Other');
-  assert.strictEqual(classify('Furniture and Equipment').line, 'excluded');
+  assert.strictEqual(classify('Furniture and Equipment').group, 'Equipment & assets');
   assert.strictEqual(classify('Rent').group, 'Rent & facilities');
   assert.strictEqual(classify('Fuel/Mileage Expenses').group, 'Vehicles & travel');
   assert.strictEqual(classify('Vehicle expenses').group, 'Vehicles & travel');
@@ -38,10 +38,11 @@ test('monthly P&L: revenue − product cost − shipping − labor = gross profi
   assert.strictEqual(nov.month, '2026-11-01');
   assert.strictEqual(nov.revenue, 10000);
   assert.strictEqual(nov.grossProfit, 10000 - 6000 - 500 - 1200);
-  assert.strictEqual(nov.opex, 2035); // includes the $35 Cost of Goods Sold entry, on "Other"
-  assert.strictEqual(nov.netProfit, 2300 - 2035);
+  assert.strictEqual(nov.opex, 4535); // everything counts: $35 COGS entry on "Other", $2,500 forklift on "Equipment & assets"
+  assert.strictEqual(nov.netProfit, 2300 - 4535);
   assert.strictEqual(nov.opexGroups.find((g) => g.group === 'Other').amount, 35);
-  assert.deepStrictEqual(nov.excluded.map((x) => x.account), ['Furniture and Equipment']);
+  assert.strictEqual(nov.opexGroups.find((g) => g.group === 'Equipment & assets').amount, 2500);
+  assert.deepStrictEqual(nov.excluded, []);
   assert.strictEqual(nov.partial, false);
 });
 
