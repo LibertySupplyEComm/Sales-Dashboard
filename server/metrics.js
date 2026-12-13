@@ -86,6 +86,8 @@ function resolvePeriod(key, today = todayIn(), customStart, customEnd) {
 }
 
 const inRange = (d, s, e) => d >= s && d <= e;
+const SHIP_ACCOUNTS = new Set(config.sync.shippingExpenseAccounts.map((a) => a.trim().toLowerCase()));
+const isShipping = (name) => SHIP_ACCOUNTS.has(String(name || '').trim().toLowerCase());
 /** A customer PO # / reference token, comparable across documents ('' if too short to trust). */
 const poToken = (v) => { const t = String(v || '').trim().toUpperCase(); return t.length >= 4 && /\d/.test(t) ? t : ''; };
 
@@ -186,7 +188,9 @@ function buildModel(store, cfg = config.metrics) {
 
   const model = {
     invoices: included, drafts, salesorders, purchaseorders, unlinkedPOs,
-    expenses: Object.values(data.expenses),
+    // Shipping & postage only (the dashboard); allExpenses feeds the admin P&L.
+    expenses: Object.values(data.expenses).filter((e) => isShipping(e.account_name)),
+    allExpenses: Object.values(data.expenses),
     reps: Object.values(reps).sort((a, b) => a.name.localeCompare(b.name)),
     lastSync: data.lastSync,
   };

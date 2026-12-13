@@ -93,6 +93,18 @@ function generateDemoData(startDate) {
         data.costTrace.pos[pid] = { number: `PO-H${invN}`, date: addMonths(iso, -2), lines: [{ item_id: itemId, desc: 'Stock item', rate: Math.round(cost * (0.9 + rand() * 0.15) * 100) / 100 }] };
       }
     }
+    // Operating expenses: rent, payroll (cost of labor) every other Friday, fuel, software, insurance.
+    const day = Number(iso.slice(8, 10));
+    const addExp = (account_name, amount, description = '') => { const eid = `exp${expN++}`; data.expenses[eid] = { id: eid, date: iso, account_name, amount: Math.round(amount * 100) / 100, description, vendor_name: '' }; };
+    if (day <= 3 && !data.expenses[`rent-${iso.slice(0, 7)}`]) { data.expenses[`rent-${iso.slice(0, 7)}`] = { id: `rent-${iso.slice(0, 7)}`, date: iso, account_name: 'Rent', amount: 1689.2, description: 'Warehouse rent', vendor_name: '' }; }
+    if (day === 1 || (day <= 3 && dow === 1)) { addExp('Software & apps', 190 + rand() * 60); addExp('Insurance', 502.71, 'Vehicle insurance'); }
+    if (day === 5) addExp('Legal & accounting services', 860);
+    if (day === 24) addExp('Vehicle expenses', 554.66, 'Truck payment');
+    if (dow === 5 && Math.floor(day / 7) % 2 === 0) addExp('Cost of labor - COGS', 4400 + rand() * 600, 'Payroll');
+    if (dow === 2 || dow === 4) addExp('Fuel/Mileage Expenses', 50 + rand() * 40);
+    if (rand() < 0.05) addExp('Advertising & marketing', 100 + rand() * 250);
+    if (rand() < 0.04) addExp('Zoho Payments Fees', 5 + rand() * 20);
+    if (rand() < 0.02) addExp('Cost of Goods Sold', 20 + rand() * 60, 'Store run');
     // Weekly shipping & postage expense every Monday.
     if (dow === 1) {
       const eid = `exp${expN++}`;

@@ -45,7 +45,7 @@
         <div class="sync-pill" id="sync-pill"><span class="led"></span><span id="sync-text">—</span></div>
       </header>
 
-      <div class="filters" style="margin-bottom:18px">
+      <div class="filters" id="period-filters" style="margin-bottom:18px">
         <div class="segmented" id="period-picker" role="tablist" aria-label="Time period"></div>
         <span class="custom-range" id="custom-range">
           <input type="date" id="custom-start" aria-label="Start date" />
@@ -162,6 +162,36 @@
             <div class="card-head"><h2>Overdue invoices</h2><span class="hint">as of today</span></div>
             <div class="table-wrap" id="overdue-table"></div>
           </div>
+        </div>
+      </section>
+
+      <!-- ===================== P&L (sales login only) ===================== -->
+      <section class="section" data-section="pnl">
+        <div class="filters" style="margin-bottom:18px">
+          <label class="muted" for="pnl-month" style="font-size:13px">Month</label>
+          <select id="pnl-month" aria-label="P&amp;L month"></select>
+        </div>
+        <div class="kpis" id="pnl-kpis"></div>
+        <div class="grid cols-2">
+          <div class="card">
+            <div class="card-head"><h2 id="pnl-title">Profit &amp; loss</h2><span class="hint" id="pnl-hint"></span></div>
+            <div class="table-wrap" id="pnl-table"></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2>Where each dollar went</h2><span class="hint">share of revenue</span></div>
+            <div class="chart-box"><canvas id="chart-pnl-split"></canvas></div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <h2>Month to month</h2><span class="hint">last 12 months</span>
+            <div class="right legend"><span><i class="sw" style="background:var(--series-1)"></i>Revenue</span><span><i class="sw" style="background:var(--series-3)"></i>Gross profit</span><span><i class="sw" style="background:var(--series-7)"></i>Net profit</span></div>
+          </div>
+          <div class="chart-box"><canvas id="chart-pnl-trend"></canvas></div>
+        </div>
+        <div class="card" id="pnl-excluded-card">
+          <div class="card-head"><h2>Not counted</h2><span class="hint">Zoho expenses left out of this P&amp;L, and why</span></div>
+          <div class="table-wrap" id="pnl-excluded"></div>
         </div>
       </section>
 

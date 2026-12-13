@@ -25,7 +25,10 @@ function fakeZoho({ modified = 't1' } = {}) {
         { purchaseorder_id: 'p1', purchaseorder_number: 'PO-1', date: '2026-12-02', status: 'billed', reference_number: 'SO-00755 / Cust PO 1', total: 71.5 },
         { purchaseorder_id: 'p2', purchaseorder_number: 'PO-2', date: '2026-12-02', status: 'open', reference_number: 'Stock', total: 10 },
       ];
-      if (p === '/expenses') return query.account_name === 'Shipping & postage' ? [{ expense_id: 'e1', date: '2026-12-01', account_name: 'Shipping & postage', bcy_total_without_tax: 38.25 }] : [];
+      if (p === '/expenses') return [
+        { expense_id: 'e1', date: '2026-12-01', account_name: 'Shipping & postage', bcy_total_without_tax: 38.25 },
+        { expense_id: 'e2', date: '2026-12-01', account_name: 'Rent', bcy_total_without_tax: 1689.2 },
+      ];
       return [];
     },
     async get(p) {

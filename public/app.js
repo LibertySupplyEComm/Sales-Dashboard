@@ -20,6 +20,7 @@ const fmtDate = (iso) => (iso ? new Date(`${iso}T12:00:00`).toLocaleDateString('
 const daysAgo = (iso) => Math.round((Date.now() - Date.parse(`${iso}T12:00:00`)) / 864e5);
 
 const ICONS = {
+  pnl: '<path d="M4 3h16v18H4z"/><path d="M8 7h8M8 11h8M8 15h5"/>',
   overview: '<path d="M3 13h8V3H3zM13 21h8V11h-8zM3 21h8v-6H3zM13 3v6h8V3z"/>',
   accounts: '<path d="M16 11a4 4 0 1 0-8 0M3 21a9 9 0 0 1 18 0"/><circle cx="12" cy="7" r="4"/>',
   profit: '<path d="M3 17l6-6 4 4 8-8"/><path d="M14 7h7v7"/>',
@@ -42,6 +43,7 @@ const SECTIONS = [
   { key: 'shipping', label: 'Shipping', dot: '--series-2' },
   { key: 'orders', label: 'Orders & A/R', dot: '--series-4' },
   { key: 'reps', label: 'Sales Reps', dot: '--series-7', admin: true },
+  { key: 'pnl', label: 'P&L', dot: '--series-3', admin: true },
 ];
 
 const state = {
@@ -168,11 +170,12 @@ function go(section) {
   state.section = allowed.includes(section) ? section : 'overview';
   history.replaceState(null, '', `#${state.section}`);
   document.querySelectorAll('.section').forEach((s) => s.classList.toggle('active', s.dataset.section === state.section));
+  $('#period-filters').style.display = state.section === 'pnl' ? 'none' : '';
   renderNav();
   $('#sidebar').classList.remove('open');
   const label = SECTIONS.find((s) => s.key === state.section).label;
   $('#page-title').textContent = label;
-  if (state.data) renderSection();
+  if (state.data) { headerSub(); renderSection(); }
 }
 
 function renderPeriodPicker() {
@@ -268,12 +271,13 @@ function renderBanners() {
 }
 
 function renderSection() {
-  const fn = { overview: renderOverview, accounts: renderAccounts, profit: renderProfit, shipping: renderShipping, orders: renderOrders, reps: renderReps }[state.section];
+  const fn = { overview: renderOverview, accounts: renderAccounts, profit: renderProfit, shipping: renderShipping, orders: renderOrders, reps: renderReps, pnl: renderPnl }[state.section];
   fn && fn();
 }
 
 function headerSub() {
   const d = state.data;
+  if (state.section === 'pnl') { $('#page-sub').textContent = 'Entire business · monthly profit & loss'; return; }
   $('#page-sub').textContent = `${d.scope.label} · ${d.period.label} (${fmtDate(d.period.start)} – ${fmtDate(d.period.end)})`;
 }
 
@@ -595,6 +599,129 @@ async function openCustomer(id) {
     { key: 'margin', label: 'Margin', num: true, render: (r) => marginPill(r.margin) },
     { key: 'status', label: 'Status', render: (r) => `<span class="chip ${r.status === 'paid' ? 'good' : r.status === 'overdue' ? 'bad' : ''}">${esc(r.status)}</span>` },
   ], d.invoices, { limit: 60 });
+}
+
+// ------------------------------------------------------------------ P&L (sales login only)
+async function renderPnl() {
+  if (!state.pnl || state.pnlFor !== state.lastSync) {
+    $('#pnl-table').innerHTML = '<div class="spinner"></div>';
+    try { state.pnl = await api('/api/pnl'); state.pnlFor = state.lastSync; } catch (e) { $('#pnl-table').innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+  }
+  const months = state.pnl.months;
+  if (!state.pnlMonth || !months.some((m) => m.month === state.pnlMonth)) {
+    // Default: the last full month (this month is still in progress).
+    const full = months.filter((m) => !m.partial);
+    state.pnlMonth = (full[full.length - 1] || months[months.length - 1]).month;
+  }
+  const sel = $('#pnl-month');
+  sel.innerHTML = months.slice().reverse().map((m) => `<option value="${m.month}"${m.month === state.pnlMonth ? ' selected' : ''}>${m.label}${m.partial ? ' (to date)' : ''}</option>`).join('');
+  sel.onchange = () => { state.pnlMonth = sel.value; renderPnl(); };
+
+  const i = months.findIndex((m) => m.month === state.pnlMonth);
+  const cur = months[i]; const prev = months[i - 1] || null;
+  const full = months.filter((m) => !m.partial && m.revenue > 0);
+  const avg = (f) => (full.length ? full.reduce((a, m) => a + f(m), 0) / full.length : 0);
+  const share = (v, m) => (m.revenue ? pct((v / m.revenue) * 100) : '—');
+
+  $('#pnl-kpis').innerHTML = [
+    tile({ label: 'Revenue', value: money(cur.revenue), meta: prev ? `${delta(cur.revenue, prev.revenue)} <span>vs ${prev.label}</span>` : '', accent: '--series-1', iconName: 'dollar' }),
+    tile({ label: 'Gross profit', value: `${money(cur.grossProfit)} <span class="sub">${share(cur.grossProfit, cur)}</span>`, meta: prev ? `${delta(cur.grossProfit, prev.grossProfit)} <span>after product, shipping &amp; labor</span>` : '', accent: '--series-3', iconName: 'profit' }),
+    tile({ label: 'Operating expenses', value: money(cur.opex), meta: prev ? `${delta(cur.opex, prev.opex, { invert: true })} <span>${share(cur.opex, cur)} of revenue</span>` : '', accent: '--series-2', iconName: 'receipt' }),
+    tile({ label: 'Net profit', value: `${money(cur.netProfit)} <span class="sub">${share(cur.netProfit, cur)}</span>`, meta: prev ? `${delta(cur.netProfit, prev.netProfit)} <span>vs ${prev.label}</span>` : '', accent: cur.netProfit >= 0 ? '--series-7' : '--series-8', iconName: 'pie' }),
+  ].join('');
+
+  $('#pnl-title').textContent = `Profit & loss · ${cur.label}`;
+  $('#pnl-hint').textContent = cur.partial ? 'month to date' : `${cur.invoices} invoices`;
+  const neg = (v) => (v ? -v : 0);
+  const line = (label, f, { cls = '', indent = false, group = null } = {}) => {
+    const v = f(cur);
+    return `<tr class="${cls}${group ? ' pnl-click' : ''}"${group ? ` data-group="${esc(group)}"` : ''}>
+      <td class="name"${indent ? ' style="padding-left:24px;font-weight:500"' : ''}>${label}</td>
+      <td class="num tabnum${v < 0 ? ' neg' : ''}">${money(v)}</td>
+      <td class="num tabnum muted">${share(Math.abs(v), cur)}</td>
+      <td class="num tabnum muted">${prev ? money(f(prev)) : '—'}</td>
+      <td class="num tabnum muted">${money(avg(f))}</td>
+    </tr>`;
+  };
+  const grp = (g) => (m) => neg((m.opexGroups.find((x) => x.group === g) || {}).amount || 0);
+  const groupsHere = state.pnl.groups.filter((g) => [cur, prev].some((m) => m && m.opexGroups.some((x) => x.group === g)));
+  $('#pnl-table').innerHTML = `<table class="pnl"><thead><tr><th>Line</th><th class="num">${esc(cur.label)}</th><th class="num">% rev</th><th class="num">${prev ? esc(prev.label) : 'Prior'}</th><th class="num">12-mo avg</th></tr></thead><tbody>
+    ${line('Revenue <span class="muted">(sales excl. tax)</span>', (m) => m.revenue, { cls: 'strong' })}
+    ${line('Product cost <span class="muted">(POs / last paid)</span>', (m) => neg(m.productCost), { indent: true })}
+    ${line('Shipping &amp; postage', (m) => neg(m.shipping), { indent: true })}
+    ${line('Cost of labor', (m) => neg(m.labor), { indent: true, group: '__labor' })}
+    ${line('Gross profit', (m) => m.grossProfit, { cls: 'total' })}
+    ${groupsHere.map((g) => line(esc(g), grp(g), { indent: true, group: g })).join('')}
+    ${line('Total operating expenses', (m) => neg(m.opex), { cls: 'sub-total' })}
+    ${line('Net profit', (m) => m.netProfit, { cls: 'total grand' })}
+  </tbody></table>`;
+  $('#pnl-table').querySelectorAll('tr[data-group]').forEach((tr) => tr.addEventListener('click', () => openPnlGroup(cur, tr.dataset.group)));
+
+  // Where each dollar of revenue went.
+  const parts = [
+    ['Product cost', cur.productCost, '--series-2'], ['Shipping & postage', cur.shipping, '--series-4'], ['Cost of labor', cur.labor, '--series-6'],
+    ['Operating expenses', cur.opex, '--series-8'], [cur.netProfit >= 0 ? 'Net profit' : 'Net loss', Math.abs(cur.netProfit), cur.netProfit >= 0 ? '--series-7' : '--critical'],
+  ];
+  makeChart('chart-pnl-split', {
+    type: 'bar',
+    data: { labels: parts.map((p) => p[0]), datasets: [{ data: parts.map((p) => p[1]), backgroundColor: parts.map((p) => css(p[2]) || css('--series-8')), borderRadius: 4, borderSkipped: false, maxBarThickness: 28 }] },
+    options: {
+      indexAxis: 'y', maintainAspectRatio: false,
+      scales: { x: moneyAxis(), y: { grid: { display: false }, border: { color: css('--axis') } } },
+      plugins: { legend: { display: false }, tooltip: { callbacks: { label: (c) => ` ${money(c.raw)} · ${share(c.raw, cur)} of revenue` } } },
+    },
+  });
+
+  makeChart('chart-pnl-trend', {
+    type: 'bar',
+    data: {
+      labels: months.map((m) => m.label + (m.partial ? '*' : '')),
+      datasets: [
+        { label: 'Revenue', data: months.map((m) => m.revenue), ...barStyle(css('--series-1')) },
+        { label: 'Gross profit', data: months.map((m) => m.grossProfit), ...barStyle(css('--series-3')) },
+        { label: 'Net profit', data: months.map((m) => m.netProfit), ...barStyle(css('--series-7')) },
+      ],
+    },
+    options: {
+      maintainAspectRatio: false, interaction: { mode: 'index', intersect: false },
+      scales: { x: catAxis, y: moneyAxis({ beginAtZero: true }) },
+      onClick: (_e, els) => { if (els.length) { state.pnlMonth = months[els[0].index].month; renderPnl(); } },
+      plugins: { tooltip: { callbacks: {
+        label: (c) => ` ${c.dataset.label}: ${money(c.raw)}`,
+        afterBody: (items) => { const m = months[items[0].dataIndex]; return [`Net margin: ${share(m.netProfit, m)}`, ...(m.partial ? ['Month to date'] : [])]; },
+      } } },
+    },
+  });
+
+  $('#pnl-excluded-card').hidden = !cur.excluded.length;
+  table($('#pnl-excluded'), 'pnl-ex', [
+    { key: 'account', label: 'Zoho account', cls: 'name' },
+    { key: 'reason', label: 'Why it\'s left out', render: (r) => `<span class="muted">${esc(r.reason)}</span>` },
+    { key: 'amount', label: 'Amount', num: true, render: (r) => money2(r.amount) },
+  ], cur.excluded, { empty: 'Nothing left out this month.' });
+}
+
+/** The Zoho accounts behind one P&L line. */
+function openPnlGroup(m, group) {
+  const labor = group === '__labor';
+  const rows = m.accounts.filter((a) => (labor ? a.line === 'labor' : a.group === group));
+  openDrawer(`
+    <h2>${esc(labor ? 'Cost of labor' : group)}</h2>
+    <div class="muted" style="margin-bottom:16px">${esc(m.label)} · ${money2(rows.reduce((a, r) => a + r.amount, 0))} from ${rows.reduce((a, r) => a + r.count, 0)} Zoho expenses</div>
+    <div class="card" style="margin-bottom:14px"><div class="card-head"><h2>By Zoho account</h2></div><div class="table-wrap" id="pnl-accts"></div></div>
+    <div class="card"><div class="card-head"><h2>Expenses</h2></div><div class="table-wrap" id="pnl-entries"></div></div>`);
+  table($('#pnl-accts'), 'pnl-accts', [
+    { key: 'account', label: 'Zoho account', cls: 'name' },
+    { key: 'count', label: 'Entries', num: true },
+    { key: 'amount', label: 'Amount', num: true, render: (r) => money2(r.amount) },
+  ], rows, { empty: 'No expenses on this line.' });
+  const entries = rows.flatMap((r) => (r.entries || []).map((e) => ({ ...e, account: r.account })));
+  table($('#pnl-entries'), 'pnl-entries', [
+    { key: 'date', label: 'Date', render: (r) => `<span class="muted">${fmtDate(r.date)}</span>` },
+    { key: 'account', label: 'Account' },
+    { key: 'description', label: 'Description', render: (r) => `<span class="muted">${esc([r.vendor, r.description].filter(Boolean).join(' · ') || '—')}</span>` },
+    { key: 'amount', label: 'Amount', num: true, render: (r) => money2(r.amount) },
+  ], entries, { empty: 'No expenses on this line.' });
 }
 
 // ------------------------------------------------------------------ backlog / held breakdown

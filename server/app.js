@@ -93,6 +93,11 @@ function createApp({ store, syncStatus, triggerSync, beforeData, connectZoho, sc
     res.json(detail);
   }));
 
+  // Whole-business monthly P&L: the sales (admin) login only.
+  app.get('/api/pnl', auth.requireAdmin, withData((_req, res) => {
+    res.json(require('./pnl').buildPnl(metrics.buildModel(store), metrics.todayIn(), 12));
+  }));
+
   app.get('/api/sync', auth.requireUser, withData((_req, res) => res.json(syncStatus())));
 
   app.post('/api/internal/scheduled-sync', async (req, res, next) => {

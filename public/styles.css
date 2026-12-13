@@ -259,3 +259,16 @@ td.muted, .muted { color: var(--text-secondary); }
 .kpi.clickable { cursor: pointer; transition: border-color 0.15s, transform 0.15s; }
 .kpi.clickable:hover, .kpi.clickable:focus-visible { border-color: var(--accent); transform: translateY(-1px); outline: none; }
 .kpi.clickable .label::after { content: "›"; margin-left: auto; font-size: 16px; opacity: 0.6; }
+/* P&L statement */
+table.pnl { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+table.pnl th { text-align: left; color: var(--text-secondary); font-weight: 600; font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.04em; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+table.pnl td { padding: 8px 10px; border-bottom: 1px solid var(--border); }
+table.pnl .num { text-align: right; white-space: nowrap; }
+table.pnl tr.strong td { font-weight: 650; }
+table.pnl tr.total td { font-weight: 700; border-top: 1px solid var(--axis); background: rgba(255, 255, 255, 0.025); }
+table.pnl tr.sub-total td { font-weight: 600; }
+table.pnl tr.grand td { font-size: 15px; border-bottom: 0; }
+table.pnl td.neg { color: var(--text-secondary); }
+table.pnl tr.pnl-click { cursor: pointer; }
+table.pnl tr.pnl-click:hover td { background: var(--surface-2); }
+#pnl-month { min-width: 160px; }

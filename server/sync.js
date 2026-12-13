@@ -335,16 +335,10 @@ class Syncer {
     const poList = await zoho.listAll('/purchaseorders', 'purchaseorders', { date_start: orderStart });
     store.data.purchaseorders = Object.fromEntries(poList.map((p) => [String(p.purchaseorder_id), normalizePurchaseOrder(p)]));
 
-    this.set('Loading shipping & postage expenses');
+    // All expenses: shipping & postage for the dashboard, everything for the P&L.
+    this.set('Loading expenses');
     const expenses = {};
-    for (const account of config.sync.shippingExpenseAccounts) {
-      const rows = await zoho.listAll('/expenses', 'expenses', { account_name: account, date_start: start });
-      for (const e of rows) {
-        // account_name search may be a "contains" match; keep exact account matches only.
-        if (String(e.account_name).toLowerCase() !== account.toLowerCase()) continue;
-        expenses[String(e.expense_id)] = normalizeExpense(e);
-      }
-    }
+    for (const e of await zoho.listAll('/expenses', 'expenses', { date_start: start })) expenses[String(e.expense_id)] = normalizeExpense(e);
     store.data.expenses = expenses;
 
     const costsLeft = await this.traceCosts();
