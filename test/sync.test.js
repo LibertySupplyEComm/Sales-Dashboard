@@ -97,3 +97,29 @@ test('invoices no PO covers get their products\' purchase history, only re-check
   assert.strictEqual(m.invoices[0].cost, 21);
   assert.strictEqual(m.invoices[0].cost_source, 'last_paid');
 });
+
+test('credit notes load when allowed; without the scope the sync still finishes and flags it', async () => {
+  const withNotes = fakeZoho();
+  const baseList = withNotes.listAll; const baseGet = withNotes.get;
+  withNotes.listAll = async (p, k, q) => (p === '/creditnotes' ? [{ creditnote_id: 'cn1', last_modified_time: 'a' }] : baseList(p, k, q));
+  withNotes.get = async (p) => (p.startsWith('/creditnotes/') ? { creditnote: {
+    creditnote_id: 'cn1', creditnote_number: 'CN-00001', date: '2026-12-05', status: 'closed', customer_id: 'c1', customer_name: 'American Tire',
+    bcy_total: 53.25, bcy_tax_total: 3.25, invoices_credited: [{ invoice_number: 'INV-1' }], last_modified_time: 'a',
+  } } : baseGet(p));
+  const s1 = new Store();
+  await new Syncer(withNotes, s1).sync();
+  assert.strictEqual(s1.data.creditNotesAccess, true);
+  s1.version = Math.random(); // fresh model, not the earlier test's cached one
+  const m = metrics.buildModel(s1);
+  assert.strictEqual(m.credits.length, 1);
+  assert.strictEqual(m.credits[0].amount, 50);
+  assert.strictEqual(m.credits[0].salesperson_name, 'Rob Peterson'); // from the invoice it credits
+
+  const noScope = fakeZoho();
+  const list2 = noScope.listAll;
+  noScope.listAll = async (p, k, q) => { if (p === '/creditnotes') throw new Error('Zoho GET /creditnotes failed (401): You are not authorized to perform this operation'); return list2(p, k, q); };
+  const s2 = new Store();
+  await new Syncer(noScope, s2).sync();
+  assert.ok(s2.data.lastSync);
+  assert.strictEqual(s2.data.creditNotesAccess, false);
+});

@@ -237,11 +237,12 @@ function renderBanners() {
   const sync = d.sync || {};
   const isAdmin = state.me.user.role === 'admin';
   const tokenProblem = sync.state === 'error' && /grant code|token|not connected/i.test(sync.lastError || '');
-  if (!state.me.demo && isAdmin && (sync.connected === false || tokenProblem)) {
+  const needsCredits = !state.me.demo && isAdmin && d.creditNotesAccess === false && sync.state !== 'syncing';
+  if (!state.me.demo && isAdmin && (sync.connected === false || tokenProblem || needsCredits)) {
     b.push(sync.keysSet === false
       ? '<div class="banner warn">Zoho Books isn\'t connected yet. Add <code>ZOHO_CLIENT_ID</code> and <code>ZOHO_CLIENT_SECRET</code> in Netlify (Site configuration → Environment variables), then redeploy.</div>'
-      : `<div class="banner warn connect"><b>Connect Zoho Books.</b> In the Zoho API console, open your Self Client → <b>Generate Code</b>, paste this scope, pick 10 minutes, and paste the code here:
-          <div class="scope"><code>ZohoBooks.invoices.READ,ZohoBooks.salesorders.READ,ZohoBooks.purchaseorders.READ,ZohoBooks.expenses.READ</code></div>
+      : `<div class="banner warn connect"><b>${needsCredits && !tokenProblem && sync.connected !== false ? 'Reconnect Zoho Books to include credit notes &amp; refunds.' : 'Connect Zoho Books.'}</b> In the Zoho API console, open your Self Client → <b>Generate Code</b>, paste this scope, pick 10 minutes, and paste the code here:
+          <div class="scope"><code>ZohoBooks.invoices.READ,ZohoBooks.salesorders.READ,ZohoBooks.purchaseorders.READ,ZohoBooks.expenses.READ,ZohoBooks.creditnotes.READ</code></div>
           <form id="zoho-connect"><input name="code" placeholder="1000.xxxx…" autocomplete="off" required><button type="submit">Connect</button><span class="msg"></span></form></div>`);
   } else if (!state.me.demo && !d.lastSync && sync.state !== 'error') {
     b.push(sync.connected === false
@@ -408,7 +409,7 @@ function renderAccounts() {
 function renderProfit() {
   const { kpi, prev, trend, costCoverage: cov, scope } = state.data;
   $('#profit-kpis').innerHTML = [
-    tile({ label: 'Sales (excl. tax)', value: money(kpi.sales), meta: delta(kpi.sales, prev.sales), accent: '--series-1' }),
+    tile({ label: 'Sales (excl. tax)', value: money(kpi.sales), meta: `${delta(kpi.sales, prev.sales)}${kpi.credits ? ` <span>after ${money(kpi.credits)} credits</span>` : ''}`, accent: '--series-1' }),
     tile({ label: 'Cost of goods', value: money(kpi.cost), meta: 'linked POs, else last paid cost', accent: '--series-2', iconName: 'orders' }),
     tile({ label: 'Gross profit', value: money(kpi.gp), meta: delta(kpi.gp, prev.gp), accent: '--series-3', iconName: 'profit' }),
     tile({ label: 'Gross margin', value: pct(kpi.margin), meta: delta(kpi.margin, prev.margin, { isPct: true }), accent: '--series-6', iconName: 'pie' }),
@@ -646,7 +647,9 @@ async function renderPnl() {
   const grp = (g) => (m) => neg((m.opexGroups.find((x) => x.group === g) || {}).amount || 0);
   const groupsHere = state.pnl.groups.filter((g) => [cur, prev].some((m) => m && m.opexGroups.some((x) => x.group === g)));
   $('#pnl-table').innerHTML = `<table class="pnl"><thead><tr><th>Line</th><th class="num">${esc(cur.label)}</th><th class="num">% rev</th><th class="num">${prev ? esc(prev.label) : 'Prior'}</th><th class="num">12-mo avg</th></tr></thead><tbody>
-    ${line('Revenue <span class="muted">(sales excl. tax)</span>', (m) => m.revenue, { cls: 'strong' })}
+    ${[cur, prev].some((m) => m && m.credits) ? `${line('Invoiced <span class="muted">(sales excl. tax)</span>', (m) => m.grossSales ?? m.revenue, { indent: true })}
+    ${line('Credit notes &amp; refunds', (m) => neg(m.credits || 0), { indent: true, group: '__credits' })}
+    ${line('Net revenue', (m) => m.revenue, { cls: 'strong' })}` : line('Revenue <span class="muted">(sales excl. tax)</span>', (m) => m.revenue, { cls: 'strong' })}
     ${line('Product cost <span class="muted">(POs / last paid)</span>', (m) => neg(m.productCost), { indent: true })}
     ${line('Shipping &amp; postage', (m) => neg(m.shipping), { indent: true })}
     ${line('Cost of labor', (m) => neg(m.labor), { indent: true, group: '__labor' })}
@@ -703,6 +706,20 @@ async function renderPnl() {
 
 /** The Zoho accounts behind one P&L line. */
 function openPnlGroup(m, group) {
+  if (group === '__credits') {
+    openDrawer(`
+      <h2>Credit notes &amp; refunds</h2>
+      <div class="muted" style="margin-bottom:16px">${esc(m.label)} · ${money2(m.credits)} from ${m.creditNotes.length} credit note${m.creditNotes.length === 1 ? '' : 's'}</div>
+      <div class="card"><div class="table-wrap" id="pnl-credits"></div></div>`);
+    table($('#pnl-credits'), 'pnl-credits', [
+      { key: 'date', label: 'Date', render: (r) => `<span class="muted">${fmtDate(r.date)}</span>` },
+      { key: 'number', label: 'Credit note' },
+      { key: 'customer', label: 'Customer', cls: 'name' },
+      { key: 'invoice_numbers', label: 'Against', render: (r) => `<span class="muted">${esc(r.invoice_numbers.join(', ') || '—')}</span>` },
+      { key: 'amount', label: 'Amount', num: true, render: (r) => money2(r.amount) },
+    ], m.creditNotes, { empty: 'No credit notes this month.' });
+    return;
+  }
   const labor = group === '__labor';
   const rows = m.accounts.filter((a) => (labor ? a.line === 'labor' : a.group === group));
   openDrawer(`

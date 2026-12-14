@@ -275,10 +275,42 @@ test('reconciliation: every PO dollar on a fully invoiced SO lands on exactly on
     const ym = mo.month.slice(0, 7);
     const invs = m.invoices.filter((i) => i.date.startsWith(ym));
     const r2 = (x) => Math.round(x * 100) / 100;
-    assert.strictEqual(r2(mo.revenue), r2(invs.reduce((a, i) => a + i.sales, 0)));
+    const credited = m.credits.filter((c) => c.date.startsWith(ym)).reduce((a, c) => a + c.amount, 0);
+    assert.strictEqual(r2(mo.revenue), r2(invs.reduce((a, i) => a + i.sales, 0) - credited));
     assert.strictEqual(r2(mo.productCost), r2(invs.reduce((a, i) => a + (i.cost || 0), 0)));
     assert.strictEqual(r2(mo.grossProfit), r2(mo.revenue - mo.productCost - mo.shipping - mo.labor));
     assert.strictEqual(r2(mo.netProfit), r2(mo.grossProfit - mo.opex));
     assert.strictEqual(r2(mo.opex), r2(mo.opexGroups.reduce((a, g) => a + g.amount, 0)));
   }
+});
+
+test('credit notes come off sales and gross profit in the month issued, for the right rep and customer', () => {
+  const { buildPnl } = require('../server/pnl');
+  const s = store({
+    invoices: {
+      a: inv({ id: 'a', number: 'INV-1', date: '2026-11-05', customer_id: 'c1', customer_name: 'A', salesperson_id: 'd', salesperson_name: 'Dom Pedota', sales: 1000, inventory_cost: 600 }),
+      b: inv({ id: 'b', number: 'INV-2', date: '2026-11-06', customer_id: 'c2', customer_name: 'B', salesperson_id: 'r', salesperson_name: 'Rob Peterson', sales: 500, inventory_cost: 200 }),
+    },
+    creditnotes: {
+      k: { id: 'k', number: 'CN-1', date: '2026-12-02', status: 'closed', customer_id: 'c1', customer_name: 'A', salesperson_id: '', salesperson_name: '', amount: 150, invoice_numbers: ['INV-1'] },
+      v: { id: 'v', number: 'CN-2', date: '2026-12-02', status: 'void', customer_id: 'c2', customer_name: 'B', amount: 99, invoice_numbers: ['INV-2'] },
+    },
+  });
+  const m = metrics.buildModel(s);
+  const company = metrics.dashboard(m, { isCompany: true, matcher: metrics.companyMatcher }, metrics.resolvePeriod('this_month', '2026-12-10'), '2026-12-10');
+  assert.strictEqual(company.kpi.sales, -150);
+  assert.strictEqual(company.kpi.credits, 150);
+  assert.strictEqual(company.kpi.gp, -150);
+  assert.strictEqual(company.reps.find((r) => r.name === 'Dom Pedota').sales, -150);
+  const rob = metrics.dashboard(m, { isCompany: false, matcher: metrics.repMatcher({ name: 'Rob Peterson' }) }, metrics.resolvePeriod('this_month', '2026-12-10'), '2026-12-10');
+  assert.strictEqual(rob.kpi.credits, 0);
+  const nov = metrics.dashboard(m, { isCompany: true, matcher: metrics.companyMatcher }, metrics.resolvePeriod('last_month', '2026-12-10'), '2026-12-10');
+  assert.strictEqual(nov.kpi.sales, 1500);
+  const pnl = buildPnl(m, '2026-12-10', 2);
+  assert.strictEqual(pnl.months[1].grossSales, 0);
+  assert.strictEqual(pnl.months[1].credits, 150);
+  assert.strictEqual(pnl.months[1].revenue, -150);
+  assert.strictEqual(pnl.months[0].revenue, 1500);
+  const detail = metrics.customerDetail(m, { matcher: metrics.companyMatcher }, 'c1', '2026-12-10');
+  assert.strictEqual(detail.lifetime.sales, 850);
 });

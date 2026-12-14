@@ -38,7 +38,7 @@ function generateDemoData(startDate) {
     });
   }
 
-  const data = { invoices: {}, salesorders: {}, purchaseorders: {}, expenses: {}, costTrace: { items: {}, pos: {} }, lastSync: new Date().toISOString(), syncStartDate: startDate };
+  const data = { invoices: {}, salesorders: {}, purchaseorders: {}, expenses: {}, creditnotes: {}, creditNotesAccess: true, costTrace: { items: {}, pos: {} }, lastSync: new Date().toISOString(), syncStartDate: startDate };
   let invN = 1; let soN = 1; let poN = 1; let expN = 1;
   const pad = (n) => String(n).padStart(5, '0');
 
@@ -128,6 +128,18 @@ function generateDemoData(startDate) {
     id: 'pending1', number: `SO-${pad(soN++)}`, date: today, status: 'draft', order_status: 'draft', invoiced_status: 'not_invoiced',
     customer_id: customers[0].id, customer_name: customers[0].name, salesperson_name: customers[0].rep.name, total: 999, invoiced_amount: 0, reference_number: '', shipment_date: '',
   };
+  // A few credit notes (returns / credits) against earlier invoices.
+  const invList = Object.values(data.invoices).filter((i) => i.status !== 'draft');
+  for (let k = 0; k < 8 && invList.length; k++) {
+    const src = invList[Math.floor(rand() * invList.length)];
+    const amount = Math.round(src.sales * (0.1 + rand() * 0.4) * 100) / 100;
+    const cid = `cn${k}`;
+    data.creditnotes[cid] = {
+      id: cid, number: `CN-${pad(k + 1)}`, date: addMonths(src.date, 0).slice(0, 8) + String(Math.min(28, Number(src.date.slice(8, 10)) + 3)).padStart(2, '0'),
+      status: 'closed', customer_id: src.customer_id, customer_name: src.customer_name, salesperson_id: '', salesperson_name: '',
+      reference_number: '', amount, total: amount, invoice_numbers: [src.number], lines: [], modified: 't',
+    };
+  }
   data.purchaseorders.stock1 = { id: 'stock1', number: `PO-${pad(poN++)}`, date: today, status: 'open', vendor_name: 'Global Industrial', reference_number: 'Stock replenishment', so_numbers: [], total: 1840.55 };
   return data;
 }

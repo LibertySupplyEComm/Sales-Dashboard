@@ -131,6 +131,31 @@ function normalizeExpense(e) {
   };
 }
 
+/** Credit note detail (GET /creditnotes/:id) -> compact record. amount = credit before tax. */
+function normalizeCreditNote(d) {
+  const total = num(d.bcy_total ?? d.total);
+  const tax = num(d.bcy_tax_total ?? d.tax_total);
+  const invoices = new Set();
+  if (d.invoice_number) invoices.add(d.invoice_number);
+  for (const x of d.invoices_credited || d.invoices || []) if (x.invoice_number) invoices.add(x.invoice_number);
+  return {
+    id: String(d.creditnote_id),
+    number: d.creditnote_number,
+    date: d.date,
+    status: d.status,
+    customer_id: String(d.customer_id),
+    customer_name: (d.customer_name || '').trim(),
+    salesperson_id: d.salesperson_id ? String(d.salesperson_id) : '',
+    salesperson_name: (d.salesperson_name || '').trim(),
+    reference_number: d.reference_number || '',
+    amount: r2(total - tax),
+    total: r2(total),
+    invoice_numbers: [...invoices],
+    lines: (d.line_items || []).map((li) => ({ name: li.name || '', desc: li.description || '', qty: num(li.quantity), rate: num(li.bcy_rate ?? li.rate) })),
+    modified: d.last_modified_time || '',
+  };
+}
+
 /** Accounts of an expense split across several accounts (GET /expenses/:id line items). */
 function expenseSplit(d) {
   return (d.line_items || []).map((l) => ({ account_name: l.account_name, amount: num(l.amount ?? l.item_total) }))
@@ -160,7 +185,7 @@ class Store {
 
   empty() {
     return {
-      invoices: {}, salesorders: {}, purchaseorders: {}, expenses: {}, costTrace: { items: {}, pos: {} },
+      invoices: {}, salesorders: {}, purchaseorders: {}, expenses: {}, creditnotes: {}, creditNotesAccess: null, costTrace: { items: {}, pos: {} },
       lastSync: null, syncStartDate: null, partial: null,
     };
   }
@@ -359,6 +384,29 @@ class Syncer {
     }
     store.data.expenses = expenses;
 
+    // Credit notes (returns, credits, refunds to customers). Needs ZohoBooks.creditnotes.READ:
+    // without it the rest of the sync carries on and admins are asked to reconnect.
+    this.set('Loading credit notes');
+    try {
+      const cnList = await zoho.listAll('/creditnotes', 'creditnotes', { date_start: start });
+      const notes = {};
+      for (const row of cnList) {
+        const id = String(row.creditnote_id);
+        const old = store.data.creditnotes[id];
+        if (old && old.modified === row.last_modified_time) { notes[id] = old; continue; }
+        try { notes[id] = normalizeCreditNote((await zoho.get(`/creditnotes/${id}`)).creditnote || row); } catch (err) {
+          console.warn(`[sync] credit note ${id}: ${err.message}`);
+          notes[id] = old || normalizeCreditNote({ ...row, tax_total: 0, bcy_tax_total: 0 });
+        }
+      }
+      store.data.creditnotes = notes;
+      store.data.creditNotesAccess = true;
+    } catch (err) {
+      if (!/\((401|403)\)|not authori[sz]ed|scope/i.test(err.message)) throw err;
+      console.warn(`[sync] credit notes not readable: ${err.message}`);
+      store.data.creditNotesAccess = false;
+    }
+
     const costsLeft = await this.traceCosts();
 
     const remaining = toFetch.length - done;
@@ -379,5 +427,5 @@ class Syncer {
 }
 
 module.exports = {
-  expenseSplit, Store, Syncer, needsCostTrace, normalizeInvoice, normalizeSalesOrder, normalizePurchaseOrder, normalizeExpense, soNumbersIn, addMonths,
+  normalizeCreditNote, expenseSplit, Store, Syncer, needsCostTrace, normalizeInvoice, normalizeSalesOrder, normalizePurchaseOrder, normalizeExpense, soNumbersIn, addMonths,
 };

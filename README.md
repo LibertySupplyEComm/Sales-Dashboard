@@ -49,7 +49,7 @@ Open http://localhost:3000 and sign in as **sales / demo** (whole business) or *
 1. Go to https://api-console.zoho.com → **Add Client** → **Self Client** → Create. Copy the **Client ID** and **Client Secret** into `.env` (copy `.env.example` to `.env` first).
 2. In the Self Client, open **Generate Code**, enter this scope, and set the time to 10 minutes:
    ```
-   ZohoBooks.invoices.READ,ZohoBooks.salesorders.READ,ZohoBooks.purchaseorders.READ,ZohoBooks.expenses.READ
+   ZohoBooks.invoices.READ,ZohoBooks.salesorders.READ,ZohoBooks.purchaseorders.READ,ZohoBooks.expenses.READ,ZohoBooks.creditnotes.READ
    ```
    The dashboard only needs **read** access. It never changes anything in Zoho.
 3. Exchange that code for a long-lived refresh token, then paste the printed line into `.env`:
@@ -106,7 +106,7 @@ After adding these, redeploy once (Deploys → Trigger deploy) so the functions 
 
 **Connect Zoho:** sign in as an admin. The dashboard shows a **Connect Zoho Books** box. In the Zoho API console, open your Self Client → **Generate Code**, enter this scope, choose 10 minutes, and paste the code into the box:
 ```
-ZohoBooks.invoices.READ,ZohoBooks.salesorders.READ,ZohoBooks.purchaseorders.READ,ZohoBooks.expenses.READ
+ZohoBooks.invoices.READ,ZohoBooks.salesorders.READ,ZohoBooks.purchaseorders.READ,ZohoBooks.expenses.READ,ZohoBooks.creditnotes.READ
 ```
 The site swaps the code for a permanent key kept in its private storage and starts loading data. If Zoho ever revokes access, the box comes back; just paste a new code. (You can also set `ZOHO_REFRESH_TOKEN` as an environment variable, from `npm run zoho-token`.)
 

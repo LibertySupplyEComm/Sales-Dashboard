@@ -75,7 +75,10 @@ function buildPnl(model, today, months = 12) {
   for (let i = 0; i < months; i++, m = addMonths(m, 1)) {
     const end = monthEnd(m);
     const invs = model.invoices.filter((x) => x.date >= m && x.date <= end);
-    const revenue = invs.reduce((a, x) => a + x.sales, 0);
+    const creds = (model.credits || []).filter((x) => x.date >= m && x.date <= end);
+    const grossSales = invs.reduce((a, x) => a + x.sales, 0);
+    const credits = creds.reduce((a, x) => a + x.amount, 0);
+    const revenue = grossSales - credits; // net of credit notes / refunds
     const productCost = invs.reduce((a, x) => a + x.cost, 0);
 
     let shipping = 0; let labor = 0;
@@ -102,6 +105,9 @@ function buildPnl(model, today, months = 12) {
       label: `${MONTHS[mo - 1]} ${String(y).slice(2)}`,
       partial: today < end,
       invoices: invs.length,
+      grossSales: r2(grossSales),
+      credits: r2(credits),
+      creditNotes: creds.map((c) => ({ number: c.number, date: c.date, customer: c.customer_name, amount: r2(c.amount), invoice_numbers: c.invoice_numbers || [] })),
       revenue: r2(revenue),
       productCost: r2(productCost),
       shipping: r2(shipping),

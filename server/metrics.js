@@ -199,8 +199,23 @@ function buildModel(store, cfg = config.metrics) {
     return e.split.map((l, i) => ({ ...e, id: `${e.id}:${i}`, account_name: l.account_name, amount: sum ? r2(e.amount * (l.amount / sum)) : 0 }));
   });
 
+  // Credit notes (returns, credits, refunds): they take sales and gross profit back in the month
+  // they're issued. The rep is the credit note's own, else the rep on the invoice it credits.
+  const invByNum = Object.fromEntries(all.map((i) => [i.number, i]));
+  const credits = Object.values(data.creditnotes || {})
+    .filter((c) => !['void', 'draft'].includes(c.status) && c.amount > 0)
+    .map((c) => {
+      const src = (c.invoice_numbers || []).map((n) => invByNum[n]).find(Boolean);
+      return {
+        ...c,
+        salesperson_id: c.salesperson_id || (src ? src.salesperson_id : ''),
+        salesperson_name: c.salesperson_name || (src ? src.salesperson_name : ''),
+      };
+    })
+    .sort((a, b) => (a.date < b.date ? -1 : 1));
+
   const model = {
-    invoices: included, drafts, salesorders, purchaseorders, unlinkedPOs,
+    invoices: included, drafts, credits, creditNotesAccess: data.creditNotesAccess ?? null, salesorders, purchaseorders, unlinkedPOs,
     // Shipping & postage only (the dashboard); allExpenses feeds the admin P&L.
     expenses: allExpenses.filter((e) => isShipping(e.account_name)),
     allExpenses,
@@ -226,14 +241,18 @@ const companyMatcher = { invoice: () => true, salesorder: () => true };
 
 // ---------------------------------------------------------------- calculations
 
-function summarize(invs) {
-  const sales = invs.reduce((a, i) => a + i.sales, 0);
+/** Sales are net of credit notes; credits come off gross profit dollar for dollar. */
+function summarize(invs, credits = []) {
+  const gross = invs.reduce((a, i) => a + i.sales, 0);
+  const credited = credits.reduce((a, c) => a + c.amount, 0);
+  const sales = gross - credited;
   const cost = invs.reduce((a, i) => a + i.cost, 0);
   const gp = sales - cost;
   const customers = new Set(invs.map((i) => i.customer_id)).size;
   return {
-    sales: r2(sales), cost: r2(cost), gp: r2(gp), margin: pct(gp, sales),
-    invoices: invs.length, avgInvoice: invs.length ? r2(sales / invs.length) : 0, customers,
+    sales: r2(sales), grossSales: r2(gross), credits: r2(credited), creditCount: credits.length,
+    cost: r2(cost), gp: r2(gp), margin: pct(gp, sales),
+    invoices: invs.length, avgInvoice: invs.length ? r2(gross / invs.length) : 0, customers,
     shippingBilled: r2(invs.reduce((a, i) => a + (i.shipping_charge || 0), 0)),
   };
 }
@@ -241,7 +260,8 @@ function summarize(invs) {
 function shippingFor(model, start, end, scopeSales, isCompany) {
   const company = model.expenses.filter((e) => inRange(e.date, start, end)).reduce((a, e) => a + e.amount, 0);
   if (isCompany) return { company: r2(company), allocated: r2(company), share: 1 };
-  const companySales = model.invoices.filter((i) => inRange(i.date, start, end)).reduce((a, i) => a + i.sales, 0);
+  const companySales = model.invoices.filter((i) => inRange(i.date, start, end)).reduce((a, i) => a + i.sales, 0)
+    - (model.credits || []).filter((c) => inRange(c.date, start, end)).reduce((a, c) => a + c.amount, 0);
   const share = companySales > 0 ? scopeSales / companySales : 0;
   return { company: r2(company), allocated: r2(company * share), share };
 }
@@ -250,7 +270,7 @@ function monthsBetween(a, b) {
   return (Number(b.slice(0, 4)) - Number(a.slice(0, 4))) * 12 + Number(b.slice(5, 7)) - Number(a.slice(5, 7));
 }
 
-function customerTable(scopeInvs, period, today, atRiskDays) {
+function customerTable(scopeInvs, period, today, atRiskDays, scopeCredits = []) {
   const t12Start = addMonths(today, -12);
   const map = new Map();
   for (const inv of scopeInvs) {
@@ -269,6 +289,12 @@ function customerTable(scopeInvs, period, today, atRiskDays) {
     if (inv.date > t12Start && inv.date <= today) c.t12 += inv.sales;
     if (inv.status !== 'draft' && inv.balance > 0) c.ar += inv.balance;
   }
+  for (const cr of scopeCredits) {
+    const c = map.get(cr.customer_id);
+    if (!c) continue;
+    if (inRange(cr.date, period.start, period.end)) { c.sales -= cr.amount; c.gp -= cr.amount; c.credits = (c.credits || 0) + cr.amount; }
+    if (cr.date > t12Start && cr.date <= today) c.t12 -= cr.amount;
+  }
   const out = [];
   for (const c of map.values()) {
     // Average over the trailing 12 months, or over the months since their first order if newer.
@@ -276,7 +302,7 @@ function customerTable(scopeInvs, period, today, atRiskDays) {
     const topRep = Object.entries(c.reps).sort((a, b) => b[1] - a[1])[0];
     out.push({
       id: c.id, name: c.name,
-      sales: r2(c.sales), cost: r2(c.cost), gp: r2(c.gp), margin: pct(c.gp, c.sales), invoices: c.invoices,
+      sales: r2(c.sales), cost: r2(c.cost), gp: r2(c.gp), margin: pct(c.gp, c.sales), invoices: c.invoices, credits: r2(c.credits || 0),
       avgMonthly: r2(c.t12 / months), t12: r2(c.t12), lastOrder: c.last, firstOrder: c.first, ar: r2(c.ar),
       rep: topRep ? topRep[0] : '',
       atRisk: c.t12 > 0 && c.last < addDays(today, -atRiskDays),
@@ -285,13 +311,13 @@ function customerTable(scopeInvs, period, today, atRiskDays) {
   return out.sort((a, b) => b.sales - a.sales || b.t12 - a.t12);
 }
 
-function monthlyTrend(model, scopeInvs, endIso, isCompany, months = 12) {
+function monthlyTrend(model, scopeInvs, endIso, isCompany, months = 12, scopeCredits = []) {
   const out = [];
   let m = addMonths(monthStart(endIso), -(months - 1));
   for (let i = 0; i < months; i++, m = addMonths(m, 1)) {
     const e = monthEnd(m);
     const invs = scopeInvs.filter((x) => inRange(x.date, m, e));
-    const s = summarize(invs);
+    const s = summarize(invs, scopeCredits.filter((x) => inRange(x.date, m, e)));
     const ship = shippingFor(model, m, e, s.sales, isCompany);
     out.push({ month: m, label: monthLabel(m), sales: s.sales, gp: s.gp, cost: s.cost, margin: s.margin, shipping: ship.allocated });
   }
@@ -299,13 +325,13 @@ function monthlyTrend(model, scopeInvs, endIso, isCompany, months = 12) {
 }
 
 /** Last `quarters` calendar quarters up to the one containing endIso (for growth by quarter). */
-function quarterlyTrend(model, scopeInvs, endIso, isCompany, quarters = 8) {
+function quarterlyTrend(model, scopeInvs, endIso, isCompany, quarters = 8, scopeCredits = []) {
   const out = [];
   const qStart = (iso) => `${iso.slice(0, 4)}-${String(Math.floor((Number(iso.slice(5, 7)) - 1) / 3) * 3 + 1).padStart(2, '0')}-01`;
   let q = addMonths(qStart(endIso), -3 * (quarters - 1));
   for (let i = 0; i < quarters; i++, q = addMonths(q, 3)) {
     const e = monthEnd(addMonths(q, 2));
-    const s = summarize(scopeInvs.filter((x) => inRange(x.date, q, e)));
+    const s = summarize(scopeInvs.filter((x) => inRange(x.date, q, e)), scopeCredits.filter((x) => inRange(x.date, q, e)));
     const ship = shippingFor(model, q, e, s.sales, isCompany);
     out.push({ month: q, label: `Q${Math.floor((Number(q.slice(5, 7)) - 1) / 3) + 1} ${q.slice(2, 4)}`, sales: s.sales, gp: s.gp, cost: s.cost, margin: s.margin, shipping: ship.allocated });
   }
@@ -330,8 +356,10 @@ function dashboard(model, scope, period, today = todayIn()) {
   const scopeInvs = model.invoices.filter(matcher.invoice);
   const cur = scopeInvs.filter((i) => inRange(i.date, period.start, period.end));
   const prev = scopeInvs.filter((i) => inRange(i.date, period.prevStart, period.prevEnd));
-  const kpi = summarize(cur);
-  const kpiPrev = summarize(prev);
+  const scopeCredits = (model.credits || []).filter(matcher.invoice);
+  const curCredits = scopeCredits.filter((c) => inRange(c.date, period.start, period.end));
+  const kpi = summarize(cur, curCredits);
+  const kpiPrev = summarize(prev, scopeCredits.filter((c) => inRange(c.date, period.prevStart, period.prevEnd)));
   const ship = shippingFor(model, period.start, period.end, kpi.sales, isCompany);
   const shipPrev = shippingFor(model, period.prevStart, period.prevEnd, kpiPrev.sales, isCompany);
 
@@ -348,7 +376,7 @@ function dashboard(model, scope, period, today = todayIn()) {
     .filter((s) => s.backlog > 0)
     .sort((a, b) => (a.date < b.date ? 1 : -1));
 
-  const customers = customerTable(scopeInvs, period, today, config.metrics.atRiskDays);
+  const customers = customerTable(scopeInvs, period, today, config.metrics.atRiskDays, scopeCredits);
 
   const coverage = { po: { count: 0, sales: 0 }, last_paid: { count: 0, sales: 0 }, in_cogs: { count: 0, sales: 0 }, inventory: { count: 0, sales: 0 }, none: { count: 0, sales: 0 } };
   for (const i of cur) { coverage[i.cost_source].count++; coverage[i.cost_source].sales = r2(coverage[i.cost_source].sales + i.sales); }
@@ -373,8 +401,13 @@ function dashboard(model, scope, period, today = todayIn()) {
       atRiskDays: config.metrics.atRiskDays,
     },
     prev: { ...kpiPrev, shipping: shipPrev.allocated, netAfterShipping: r2(kpiPrev.gp - shipPrev.allocated) },
-    trend: monthlyTrend(model, scopeInvs, period.end, isCompany),
-    trendQuarterly: quarterlyTrend(model, scopeInvs, period.end, isCompany),
+    trend: monthlyTrend(model, scopeInvs, period.end, isCompany, 12, scopeCredits),
+    trendQuarterly: quarterlyTrend(model, scopeInvs, period.end, isCompany, 8, scopeCredits),
+    credits: curCredits.slice().sort((a, b) => (a.date < b.date ? 1 : -1)).map((c) => ({
+      id: c.id, number: c.number, date: c.date, customer_id: c.customer_id, customer: c.customer_name, rep: c.salesperson_name,
+      amount: c.amount, invoice_numbers: c.invoice_numbers || [], status: c.status,
+    })),
+    creditNotesAccess: model.creditNotesAccess,
     customers,
     invoices: cur.slice().sort((a, b) => (a.date < b.date ? 1 : -1)).map(invoiceRow),
     openOrders: openSOs.slice(0, 200),
@@ -389,14 +422,20 @@ function dashboard(model, scope, period, today = todayIn()) {
   };
 
   if (isCompany) {
-    const byRep = new Map();
+    const byRep = new Map(); const credRep = new Map();
     for (const i of cur) {
       const key = i.salesperson_name || 'Unassigned';
       if (!byRep.has(key)) byRep.set(key, []);
       byRep.get(key).push(i);
     }
+    for (const c of curCredits) {
+      const key = c.salesperson_name || 'Unassigned';
+      if (!byRep.has(key)) byRep.set(key, []);
+      if (!credRep.has(key)) credRep.set(key, []);
+      credRep.get(key).push(c);
+    }
     result.reps = [...byRep.entries()].map(([name, invs]) => {
-      const s = summarize(invs);
+      const s = summarize(invs, credRep.get(name) || []);
       const allocated = kpi.sales > 0 ? ship.company * (s.sales / kpi.sales) : 0;
       return { name, ...s, shipping: r2(allocated), netAfterShipping: r2(s.gp - allocated), share: pct(s.sales, kpi.sales) };
     }).sort((a, b) => b.sales - a.sales);
@@ -410,17 +449,19 @@ function dashboard(model, scope, period, today = todayIn()) {
 function customerDetail(model, scope, customerId, today = todayIn()) {
   const invs = model.invoices.filter((i) => i.customer_id === customerId && scope.matcher.invoice(i));
   if (!invs.length) return null;
+  const creds = (model.credits || []).filter((c) => c.customer_id === customerId && scope.matcher.invoice(c));
   const trend = [];
   let m = addMonths(monthStart(today), -11);
   for (let k = 0; k < 12; k++, m = addMonths(m, 1)) {
     const e = monthEnd(m);
-    const s = summarize(invs.filter((x) => inRange(x.date, m, e)));
+    const s = summarize(invs.filter((x) => inRange(x.date, m, e)), creds.filter((x) => inRange(x.date, m, e)));
     trend.push({ month: m, label: monthLabel(m), sales: s.sales, gp: s.gp });
   }
-  const life = summarize(invs);
+  const life = summarize(invs, creds);
   return {
     id: customerId, name: invs[0].customer_name, lifetime: life, trend,
     invoices: invs.slice().sort((a, b) => (a.date < b.date ? 1 : -1)).map(invoiceRow),
+    credits: creds.slice().sort((a, b) => (a.date < b.date ? 1 : -1)).map((c) => ({ id: c.id, number: c.number, date: c.date, amount: c.amount, invoice_numbers: c.invoice_numbers || [] })),
   };
 }
 
