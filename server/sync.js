@@ -142,7 +142,7 @@ function expenseSplit(d) {
  * that a PO references. These get costed from each product's last purchase.
  */
 function needsCostTrace(data) {
-  const poSOs = new Set(Object.values(data.purchaseorders).filter((p) => p.status !== 'cancelled').flatMap((p) => p.so_numbers || []));
+  const poSOs = new Set(Object.values(data.purchaseorders).filter((p) => !['cancelled', 'draft', 'pending_approval', 'rejected', 'void'].includes(p.status)).flatMap((p) => p.so_numbers || []));
   return Object.values(data.invoices)
     .filter((i) => i.status !== 'void' && i.status !== 'draft' && !(i.salesorders || []).some((s) => poSOs.has(s.number)))
     .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0)); // newest first

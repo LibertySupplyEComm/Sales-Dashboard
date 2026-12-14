@@ -214,3 +214,71 @@ test("a PO whose reference is the customer's PO # costs that invoice; labor neve
   assert.strictEqual(by.other.cost_source, 'last_paid');
   assert.strictEqual(m.unlinkedPOs.length, 0);
 });
+
+test('draft, unapproved and rejected POs are never cost', () => {
+  const s = store({
+    salesorders: { a: { ...so('SO-70', 1000), id: 'a' } },
+    purchaseorders: {
+      real: { id: 'real', number: 'PO-R', date: '2026-11-01', status: 'billed', so_numbers: ['SO-70'], total: 400 },
+      d: { id: 'd', number: 'PO-D', date: '2026-11-02', status: 'draft', so_numbers: ['SO-70'], total: 47.25 },
+      p: { id: 'p', number: 'PO-P', date: '2026-11-02', status: 'pending_approval', so_numbers: ['SO-70'], total: 99 },
+      x: { id: 'x', number: 'PO-X', date: '2026-11-02', status: 'rejected', so_numbers: [], total: 15 },
+    },
+    invoices: { i: inv({ id: 'i', date: '2026-11-05', customer_id: 'c', customer_name: 'C', sales: 1000, salesorders: [{ number: 'SO-70', sub_total: 1000 }] }) },
+  });
+  const m = metrics.buildModel(s);
+  assert.strictEqual(m.invoices[0].cost, 400);
+  assert.deepStrictEqual(m.unlinkedPOs, []);
+});
+
+test("leftovers from a PO linked by the customer's PO # are not costed again", () => {
+  const s = store({
+    purchaseorders: { pC: { id: 'pC', number: 'PO-9', date: '2026-11-01', status: 'billed', reference_number: 'CUST-4455', so_numbers: [], total: 800 } },
+    costTrace: { items: { 'id:g': { checked: '2026-12-01', pos: [{ id: 'pC', number: 'PO-9', date: '2026-11-01' }] } }, pos: { pC: { number: 'PO-9', date: '2026-11-01', lines: [{ item_id: 'g', rate: 8 }] } } },
+    invoices: {
+      job: inv({ id: 'job', date: '2026-11-03', customer_id: 'c', customer_name: 'C', sales: 1200, customer_po: 'CUST-4455' }),
+      later: inv({ id: 'later', date: '2026-12-01', customer_id: 'd', customer_name: 'D', sales: 300, lines: [{ item_id: 'g', qty: 10, pp: 0 }] }),
+    },
+  });
+  const by = Object.fromEntries(metrics.buildModel(s).invoices.map((i) => [i.id, i]));
+  assert.strictEqual(by.job.cost, 800);
+  assert.strictEqual(by.later.cost, 0);
+  assert.strictEqual(by.later.cost_source, 'in_cogs');
+});
+
+test('reconciliation: every PO dollar on a fully invoiced SO lands on exactly one invoice; P&L ties to the dashboard', () => {
+  const { buildPnl } = require('../server/pnl');
+  const { generateDemoData } = require('../server/demo');
+  const data = generateDemoData('2026-01-01');
+  const m = metrics.buildModel({ version: Math.random(), data });
+  // PO conservation, per fully invoiced SO.
+  const poBySO = {};
+  for (const po of m.purchaseorders) {
+    if (po.so_numbers.length !== 1) continue;
+    poBySO[po.so_numbers[0]] = (poBySO[po.so_numbers[0]] || 0) + po.total;
+  }
+  let checked = 0;
+  for (const [n, poTotal] of Object.entries(poBySO)) {
+    const invs = m.invoices.filter((i) => (i.salesorders || []).length === 1 && i.salesorders[0].number === n);
+    const sub = invs.length ? invs[0].salesorders[0].sub_total : 0;
+    const billed = invs.reduce((a, i) => a + (i.sub_total || i.sales), 0);
+    if (!invs.length || Math.abs(billed - sub) > 0.01 || invs.some((i) => i.cost_source !== 'po')) continue;
+    const cost = invs.reduce((a, i) => a + i.cost, 0);
+    assert.ok(Math.abs(cost - poTotal) < 0.05 * invs.length, `${n}: invoices carry ${cost}, POs total ${poTotal}`);
+    checked++;
+  }
+  assert.ok(checked > 5, `only ${checked} SOs checked`);
+  // P&L month = the same invoices the dashboard uses.
+  const today = metrics.todayIn();
+  const pnl = buildPnl(m, today, 6);
+  for (const mo of pnl.months) {
+    const ym = mo.month.slice(0, 7);
+    const invs = m.invoices.filter((i) => i.date.startsWith(ym));
+    const r2 = (x) => Math.round(x * 100) / 100;
+    assert.strictEqual(r2(mo.revenue), r2(invs.reduce((a, i) => a + i.sales, 0)));
+    assert.strictEqual(r2(mo.productCost), r2(invs.reduce((a, i) => a + (i.cost || 0), 0)));
+    assert.strictEqual(r2(mo.grossProfit), r2(mo.revenue - mo.productCost - mo.shipping - mo.labor));
+    assert.strictEqual(r2(mo.netProfit), r2(mo.grossProfit - mo.opex));
+    assert.strictEqual(r2(mo.opex), r2(mo.opexGroups.reduce((a, g) => a + g.amount, 0)));
+  }
+});

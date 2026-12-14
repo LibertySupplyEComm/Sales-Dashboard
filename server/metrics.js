@@ -105,7 +105,9 @@ function buildModel(store, cfg = config.metrics) {
     .sort((a, b) => (a.date < b.date ? -1 : 1));
   const drafts = all.filter((i) => i.status === 'draft');
   const salesorders = Object.values(data.salesorders);
-  const purchaseorders = Object.values(data.purchaseorders).filter((p) => p.status !== 'cancelled');
+  // Only real orders count as cost: drafts, unapproved and rejected POs were never placed.
+  const purchaseorders = Object.values(data.purchaseorders)
+    .filter((p) => !['cancelled', 'draft', 'pending_approval', 'rejected', 'void'].includes(p.status));
   const soByNum = Object.fromEntries(salesorders.map((s) => [s.number, s]));
 
   // 1. Spread each PO across the SOs it references.
@@ -122,7 +124,7 @@ function buildModel(store, cfg = config.metrics) {
   }
 
   // 1b. POs with no SO # whose reference is the customer's PO # on an invoice: cost of those invoices.
-  const custPOCost = {}; const custPONums = {};
+  const custPOCost = {}; const custPONums = {}; const custLinkedPOs = [];
   const byCustPO = {};
   for (const inv of included) {
     for (const ref of [inv.customer_po, inv.reference_number]) {
@@ -140,6 +142,7 @@ function buildModel(store, cfg = config.metrics) {
       custPOCost[inv.id] = (custPOCost[inv.id] || 0) + po.total * (sum > 0 ? inv.sales / sum : 1 / invs.length);
       (custPONums[inv.id] = custPONums[inv.id] || []).push(po.number);
     }
+    custLinkedPOs.push(po.id);
     unlinkedPOs.splice(k, 1);
   }
 
@@ -158,6 +161,8 @@ function buildModel(store, cfg = config.metrics) {
   // order, even when part of what they bought went into stock.
   const poVendor = Object.fromEntries(purchaseorders.map((p) => [p.id, p.vendor_name]));
   const countedPOs = new Set(purchaseorders.filter((p) => p.so_numbers.some((n) => soInvoiced[n] > 0)).map((p) => p.id));
+  // POs tied to an invoice by the customer's PO # are COGS on that invoice too.
+  custLinkedPOs.forEach((id) => countedPOs.add(id));
 
   // 3. Cost + profit per invoice.
   for (const inv of included) {
