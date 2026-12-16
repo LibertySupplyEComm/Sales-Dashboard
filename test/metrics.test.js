@@ -314,3 +314,133 @@ test('credit notes come off sales and gross profit in the month issued, for the 
   const detail = metrics.customerDetail(m, { matcher: metrics.companyMatcher }, 'c1', '2026-12-10');
   assert.strictEqual(detail.lifetime.sales, 850);
 });
+
+// ---- costing PO-linked invoices by what shipped (po-lines.js)
+const L = (item_id, qty, rate, name = '') => ({ item_id, name, desc: '', qty, rate, pp: 0 });
+
+test('DMC split billing: each invoice carries only the PO lines it shipped, nothing counted twice', () => {
+  // SO-00780: gloves on PO-00960 ($4,145), chemical gloves on PO-00961 ($521.20); billed as two invoices.
+  const s = store({
+    salesorders: { a: { ...so('SO-780', 5326.16), id: 'a', status: 'invoiced' } },
+    purchaseorders: {
+      g: { id: 'g', number: 'PO-960', date: '2026-12-07', status: 'billed', vendor_name: 'Arbill', so_numbers: ['SO-780'], total: 4145 },
+      c: { id: 'c', number: 'PO-961', date: '2026-12-07', status: 'open', vendor_name: 'Liberty Safety', so_numbers: ['SO-780'], total: 521.2 },
+    },
+    poDetails: {
+      g: { lines: [L('gl', 500, 2.9), L('ec', 500, 2.49), L('gm', 500, 2.9)] },
+      c: { lines: [L('chem', 4, 130.3)] },
+    },
+    invoices: {
+      i1: inv({ id: 'i1', number: 'INV-753', date: '2026-12-14', customer_id: 'dmc', customer_name: 'DMC', sales: 4610, salesorders: [{ number: 'SO-780', sub_total: 5326.16 }],
+        lines: [L('gl', 500, 3.29), L('ec', 500, 2.64), L('gm', 500, 3.29)] }),
+      i2: inv({ id: 'i2', number: 'INV-761', date: '2026-12-15', customer_id: 'dmc', customer_name: 'DMC', sales: 716.16, salesorders: [{ number: 'SO-780', sub_total: 5326.16 }],
+        lines: [L('chem', 4, 179.04)] }),
+    },
+  });
+  const by = Object.fromEntries(metrics.buildModel(s).invoices.map((i) => [i.id, i]));
+  assert.strictEqual(by.i1.cost, 4145);
+  assert.strictEqual(by.i1.gp, 465);
+  assert.deepStrictEqual(by.i1.po_numbers, ['PO-960']);
+  assert.strictEqual(by.i2.cost, 521.2);
+  assert.deepStrictEqual(by.i2.po_numbers, ['PO-961']);
+});
+
+test("one PO billed over two invoices: the first takes what it shipped, the second isn't charged it again", () => {
+  // $3,000 order, $2,000 PO for 100 units. Invoice 1 ships all 100; invoice 2 bills the rest of the order.
+  const s = store({
+    salesorders: { a: { ...so('SO-1', 3000), id: 'a', status: 'invoiced' } },
+    purchaseorders: { p: { id: 'p', number: 'PO-1', date: '2026-11-01', status: 'billed', so_numbers: ['SO-1'], total: 2000 } },
+    poDetails: { p: { lines: [L('w', 100, 20)] } },
+    costTrace: { items: { 'id:w': { checked: '2026-12-01', pos: [{ id: 'p', number: 'PO-1', date: '2026-11-01' }] } }, pos: { p: { number: 'PO-1', date: '2026-11-01', lines: [{ item_id: 'w', rate: 20 }] } } },
+    invoices: {
+      a: inv({ id: 'a', number: 'INV-1', date: '2026-11-05', customer_id: 'c', customer_name: 'C', sales: 1500, salesorders: [{ number: 'SO-1', sub_total: 3000 }], lines: [L('w', 100, 15)] }),
+      b: inv({ id: 'b', number: 'INV-2', date: '2026-11-20', customer_id: 'c', customer_name: 'C', sales: 1500, salesorders: [{ number: 'SO-1', sub_total: 3000 }], lines: [L('svc', 1, 1500, 'Setup')] }),
+    },
+  });
+  const by = Object.fromEntries(metrics.buildModel(s).invoices.map((i) => [i.id, i]));
+  assert.strictEqual(by.a.cost, 2000);
+  assert.strictEqual(by.a.gp, -500);
+  assert.strictEqual(by.b.cost, 0);
+  assert.strictEqual(by.b.gp, 1500);
+});
+
+test('partial shipments of one product split the PO by quantity', () => {
+  const s = store({
+    salesorders: { a: { ...so('SO-2', 3000), id: 'a', status: 'invoiced' } },
+    purchaseorders: { p: { id: 'p', number: 'PO-2', date: '2026-11-01', status: 'billed', so_numbers: ['SO-2'], total: 2000 } },
+    poDetails: { p: { lines: [L('w', 100, 20)] } },
+    invoices: {
+      a: inv({ id: 'a', number: 'INV-1', date: '2026-11-05', customer_id: 'c', customer_name: 'C', sales: 1800, salesorders: [{ number: 'SO-2', sub_total: 3000 }], lines: [L('w', 60, 30)] }),
+      b: inv({ id: 'b', number: 'INV-2', date: '2026-11-20', customer_id: 'c', customer_name: 'C', sales: 1200, salesorders: [{ number: 'SO-2', sub_total: 3000 }], lines: [L('w', 40, 30)] }),
+    },
+  });
+  const by = Object.fromEntries(metrics.buildModel(s).invoices.map((i) => [i.id, i]));
+  assert.strictEqual(by.a.cost, 1200);
+  assert.strictEqual(by.b.cost, 800);
+});
+
+test('Econo-Pak: stock bought on the order costs only what shipped; the rest is costed when it sells', () => {
+  // PO-00978: 60 rolls @ $70 + 100 rolls @ $42 = $8,400. INV-000769 ships 15 + 15.
+  const s = store({
+    salesorders: { a: { ...so('SO-794', 3405), id: 'a', status: 'invoiced' } },
+    purchaseorders: { p: { id: 'p', number: 'PO-978', date: '2026-12-08', status: 'billed', vendor_name: 'Dana Poly', so_numbers: ['SO-794'], total: 8400 } },
+    poDetails: { p: { lines: [L('big', 60, 70), L('small', 100, 42)] } },
+    costTrace: {
+      items: { 'id:big': { checked: '2026-12-31', pos: [{ id: 'p', number: 'PO-978', date: '2026-12-08' }] } },
+      pos: { p: { number: 'PO-978', date: '2026-12-08', lines: [{ item_id: 'big', rate: 70 }, { item_id: 'small', rate: 42 }] } },
+    },
+    invoices: {
+      e: inv({ id: 'e', number: 'INV-769', date: '2026-12-15', customer_id: 'ep', customer_name: 'Econo-Pak', sales: 3405, salesorders: [{ number: 'SO-794', sub_total: 3405 }],
+        lines: [L('big', 15, 121), L('small', 15, 106)] }),
+      later: inv({ id: 'later', number: 'INV-800', date: '2026-12-28', customer_id: 'x', customer_name: 'X', sales: 1300, lines: [L('big', 10, 130)] }),
+    },
+  });
+  const by = Object.fromEntries(metrics.buildModel(s).invoices.map((i) => [i.id, i]));
+  assert.strictEqual(by.e.cost, 1680); // 15 × $70 + 15 × $42
+  assert.strictEqual(by.e.gp, 1725);
+  assert.strictEqual(by.later.cost, 700); // 10 leftover rolls at $70, not $0
+  assert.strictEqual(by.later.cost_source, 'last_paid');
+});
+
+test('an order not fully billed yet: unshipped PO lines wait instead of landing on the first invoice', () => {
+  const s = store({
+    salesorders: { a: { ...so('SO-3', 2000), id: 'a', status: 'partially_invoiced', order_status: 'open', invoiced_status: 'partially_invoiced' } },
+    purchaseorders: { p: { id: 'p', number: 'PO-3', date: '2026-11-01', status: 'billed', so_numbers: ['SO-3'], total: 1300 } },
+    poDetails: { p: { lines: [L('a', 10, 50), L('b', 10, 75), { item_id: '', desc: 'Freight', qty: 1, rate: 50 }] } },
+    invoices: {
+      i: inv({ id: 'i', number: 'INV-1', date: '2026-11-05', customer_id: 'c', customer_name: 'C', sales: 800, salesorders: [{ number: 'SO-3', sub_total: 2000 }], lines: [L('a', 10, 80)] }),
+    },
+  });
+  const m = metrics.buildModel(s);
+  // Item a: 10 × $50. Item b hasn't shipped. Freight ($50, no product) is spread by invoiced share: 50 × 800/2000.
+  assert.strictEqual(m.invoices[0].cost, 520);
+});
+
+test('PO lines in a different unit than the invoice are spread by value, not matched by quantity', () => {
+  const s = store({
+    salesorders: { a: { ...so('SO-4', 1000), id: 'a', status: 'invoiced' } },
+    purchaseorders: { p: { id: 'p', number: 'PO-4', date: '2026-11-01', status: 'billed', so_numbers: ['SO-4'], total: 600 } },
+    poDetails: { p: { lines: [L('box', 10, 60)] } }, // 10 cases @ $60
+    invoices: { i: inv({ id: 'i', number: 'INV-1', date: '2026-11-05', customer_id: 'c', customer_name: 'C', sales: 1000, salesorders: [{ number: 'SO-4', sub_total: 1000 }], lines: [L('box', 1000, 1)] }) }, // 1,000 each @ $1
+  });
+  assert.strictEqual(metrics.buildModel(s).invoices[0].cost, 600);
+});
+
+test("a stock item billed on an order with a PO gets its last paid cost; the order's PO isn't stretched over it", () => {
+  const s = store({
+    salesorders: { a: { ...so('SO-5', 1500), id: 'a', status: 'invoiced' } },
+    purchaseorders: { p: { id: 'p', number: 'PO-5', date: '2026-11-01', status: 'billed', so_numbers: ['SO-5'], total: 800 } },
+    poDetails: { p: { lines: [L('w', 100, 8)] } },
+    costTrace: {
+      items: { 'id:chem': { checked: '2026-12-01', pos: [{ id: 'old', number: 'PO-OLD', date: '2026-10-01' }] } },
+      pos: { old: { number: 'PO-OLD', date: '2026-10-01', lines: [{ item_id: 'chem', rate: 130.3 }] } },
+    },
+    invoices: {
+      i: inv({ id: 'i', number: 'INV-1', date: '2026-11-05', customer_id: 'c', customer_name: 'C', sales: 1500, salesorders: [{ number: 'SO-5', sub_total: 1500 }],
+        lines: [L('w', 100, 10), L('chem', 2, 250)] }),
+    },
+  });
+  const i = metrics.buildModel(s).invoices[0];
+  assert.strictEqual(i.cost, 800 + 2 * 130.3);
+  assert.deepStrictEqual(i.po_numbers.sort(), ['PO-5', 'PO-OLD']);
+});

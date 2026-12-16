@@ -123,3 +123,26 @@ test('credit notes load when allowed; without the scope the sync still finishes 
   assert.ok(s2.data.lastSync);
   assert.strictEqual(s2.data.creditNotesAccess, false);
 });
+
+test("reads line detail of POs tied to sales orders, re-reads only changed ones, and stops at the day's cap", async () => {
+  const z = fakeZoho();
+  const baseGet = z.get;
+  z.get = async (p) => (p.startsWith('/purchaseorders/') ? { purchaseorder: {
+    purchaseorder_id: 'p1', line_items: [{ item_id: 77, name: 'Widget', description: '', quantity: 10, quantity_cancelled: 2, bcy_rate: 7.15 }],
+  } } : baseGet(p));
+  const s = new Store();
+  await new Syncer(z, s).sync();
+  assert.deepStrictEqual(s.data.poDetails.p1.lines, [{ item_id: '77', desc: 'Widget', qty: 8, rate: 7.15 }]);
+  assert.ok(!s.data.poDetails.p2); // stock PO, no sales order: not needed
+  const calls = z.calls.filter((c) => c === '/purchaseorders/p1').length;
+  await new Syncer(z, s).sync();
+  assert.strictEqual(z.calls.filter((c) => c === '/purchaseorders/p1').length, calls); // unchanged: not re-read
+
+  process.env.DETAIL_CALLS_PER_DAY = '0';
+  const s2 = new Store();
+  await new Syncer(z, s2).sync();
+  delete process.env.DETAIL_CALLS_PER_DAY;
+  assert.deepStrictEqual(s2.data.poDetails, {});
+  assert.strictEqual(s2.data.detailsLeft, 1);
+  assert.strictEqual(s2.data.partial, null); // capped for the day: no chained runs
+});

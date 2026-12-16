@@ -46,7 +46,8 @@ function rateOn(po, line) {
 /**
  * Cost for one invoice from its products' last paid prices.
  * Lines with no purchase found fall back to Zoho's item cost (purchase_price) when allowed.
- * countedPOs: ids of POs already counted as COGS on an invoiced sales order; lines priced from one
+ * countedPOs: ids of POs already counted as COGS on an invoiced sales order (countedLines: single
+ * PO lines, `${poId}|id:${item_id}`, spread whole over their order); lines priced from one
  * dated on or before the sale cost $0 (leftover stock).
  * @returns { cost, pos, inCogs } or null when no line could be traced (inCogs: nothing new was charged)
  */
@@ -54,7 +55,7 @@ function rateOn(po, line) {
 const LABOR_RE = /\b(labor|labour|wages?|service|services|install|installation|cycle ?counts?)\b/i;
 const isLabor = (line, vendor = '') => LABOR_RE.test(`${line.name} ${line.desc}`) || LABOR_RE.test(vendor);
 
-function tracedCost(inv, trace, { inventoryFallback = true, countedPOs = new Set(), poVendor = {} } = {}) {
+function tracedCost(inv, trace, { inventoryFallback = true, countedPOs = new Set(), countedLines = new Set(), poVendor = {} } = {}) {
   if (!trace || !inv.lines || !inv.lines.length) return null;
   let cost = 0; let traced = false; let charged = false; const pos = new Set();
   for (const line of inv.lines) {
@@ -72,7 +73,8 @@ function tracedCost(inv, trace, { inventoryFallback = true, countedPOs = new Set
       // That PO was bought for a sales order and its whole cost is already COGS there
       // (extra units went into stock): selling the leftovers adds no cost.
       // Only stock bought on or before this sale can be a leftover from that PO.
-      const leftover = countedPOs.has(usedId) && trace.pos[usedId].date <= inv.date
+      const inCogs = countedPOs.has(usedId) || (line.item_id && countedLines.has(`${usedId}|id:${line.item_id}`));
+      const leftover = inCogs && trace.pos[usedId].date <= inv.date
         && !isLabor(line, poVendor[usedId] || trace.pos[usedId].vendor);
       if (!leftover) { cost += line.qty * rate; charged = true; }
     } else if (inventoryFallback) { cost += line.qty * (line.pp || 0); if (line.pp) charged = true; }

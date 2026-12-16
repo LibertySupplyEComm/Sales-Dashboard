@@ -116,6 +116,7 @@ function normalizePurchaseOrder(p) {
     reference_number: p.reference_number || '',
     so_numbers: soNumbersIn(p.reference_number),
     total: num(p.total),
+    modified: p.last_modified_time || '',
   };
 }
 
@@ -129,6 +130,16 @@ function normalizeExpense(e) {
     vendor_name: e.vendor_name || '',
     modified: e.last_modified_time || '',
   };
+}
+
+/** PO detail (GET /purchaseorders/:id) -> its lines, for costing by quantity shipped. */
+function poLines(p) {
+  return (p.line_items || []).map((l) => ({
+    item_id: l.item_id ? String(l.item_id) : '',
+    desc: [l.name, l.description].filter(Boolean).join(' '),
+    qty: num(l.quantity) - num(l.quantity_cancelled),
+    rate: num(l.bcy_rate ?? l.rate),
+  }));
 }
 
 /** Credit note detail (GET /creditnotes/:id) -> compact record. amount = credit before tax. */
@@ -173,6 +184,34 @@ function needsCostTrace(data) {
     .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0)); // newest first
 }
 
+/**
+ * Lines on invoices whose order has POs, for products none of those POs bought (sold from
+ * stock alongside the order): they're costed at last paid price too. Only where the order's
+ * PO line detail is known.
+ */
+function stockLinesOnPOOrders(data) {
+  const placed = Object.values(data.purchaseorders).filter((p) => !['cancelled', 'draft', 'pending_approval', 'rejected', 'void'].includes(p.status));
+  const bought = {}; // SO # -> Set(item key) or null when some PO on it has no line detail yet
+  for (const p of placed) {
+    for (const n of p.so_numbers || []) {
+      const det = (data.poDetails || {})[p.id];
+      if (!det) { bought[n] = null; continue; }
+      if (bought[n] === null) continue;
+      bought[n] = bought[n] || new Set();
+      for (const l of det.lines) bought[n].add(l.item_id ? `id:${l.item_id}` : `d:${String(l.desc).toLowerCase()}`);
+    }
+  }
+  const out = [];
+  for (const inv of Object.values(data.invoices)) {
+    if (inv.status === 'void' || inv.status === 'draft' || !Array.isArray(inv.lines)) continue;
+    const sos = (inv.salesorders || []).map((x) => x.number).filter((n) => n in bought);
+    if (!sos.length || sos.some((n) => bought[n] === null)) continue;
+    const lines = inv.lines.filter((l) => l.item_id && !sos.some((n) => bought[n].has(`id:${l.item_id}`)));
+    if (lines.length) out.push({ id: inv.id, date: inv.date, lines });
+  }
+  return out;
+}
+
 // ---------------------------------------------------------------- store
 
 class Store {
@@ -185,7 +224,7 @@ class Store {
 
   empty() {
     return {
-      invoices: {}, salesorders: {}, purchaseorders: {}, expenses: {}, creditnotes: {}, creditNotesAccess: null, costTrace: { items: {}, pos: {} },
+      invoices: {}, salesorders: {}, purchaseorders: {}, expenses: {}, creditnotes: {}, poDetails: {}, detailCalls: null, creditNotesAccess: null, costTrace: { items: {}, pos: {} },
       lastSync: null, syncStartDate: null, partial: null,
     };
   }
@@ -265,8 +304,10 @@ class Syncer {
 
     // 2. Purchase history for each product (newest sale date decides if we must re-check).
     const want = new Map();
-    for (const inv of invs) {
-      for (const line of (d.invoices[inv.id].lines || [])) {
+    const extra = stockLinesOnPOOrders(d);
+    const lineSets = [...invs.map((inv) => ({ date: inv.date, lines: d.invoices[inv.id].lines || [] })), ...extra];
+    for (const inv of lineSets) {
+      for (const line of inv.lines) {
         const key = lineKey(line);
         if (!key) continue;
         const w = want.get(key);
@@ -295,8 +336,8 @@ class Syncer {
 
     // 3. Details of the PO each line would use (its line rates).
     const needPOs = new Set();
-    for (const inv of invs) {
-      for (const line of (d.invoices[inv.id].lines || [])) {
+    for (const inv of lineSets) {
+      for (const line of inv.lines) {
         const hist = ct.items[lineKey(line)];
         const first = hist && candidates(hist.pos, inv.date)[0];
         if (first && !ct.pos[first.id]) needPOs.add(first.id);
@@ -314,6 +355,53 @@ class Syncer {
       }
     }
     return left;
+  }
+
+  /**
+   * Line detail for costing PO-linked invoices by quantity: each PO tied to a sales order (re-read
+   * when it changes) and any of those orders' invoices cached without lines. The first load is a
+   * lot of Zoho calls, so it's capped per day (DETAIL_CALLS_PER_DAY) and finishes over a few
+   * days; until then those orders are costed the old way.
+   * @returns details still to read because this run ran out of time (not the daily cap)
+   */
+  async loadOrderLines() {
+    const { zoho, store } = this;
+    const d = store.data;
+    d.poDetails = d.poDetails || {};
+    const today = new Date().toISOString().slice(0, 10);
+    if (!d.detailCalls || d.detailCalls.day !== today) d.detailCalls = { day: today, used: 0 };
+    const cap = Number(process.env.DETAIL_CALLS_PER_DAY || 900);
+    const placed = Object.values(d.purchaseorders).filter((p) => !['cancelled', 'draft', 'pending_approval', 'rejected', 'void'].includes(p.status));
+    const linked = placed.filter((p) => p.so_numbers && p.so_numbers.length && p.total !== 0);
+    for (const id of Object.keys(d.poDetails)) if (!d.purchaseorders[id]) delete d.poDetails[id];
+    const sos = new Set(linked.flatMap((p) => p.so_numbers));
+    const newest = (a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0);
+    const pos = linked.filter((p) => !d.poDetails[p.id] || d.poDetails[p.id].modified !== p.modified).sort(newest);
+    const invs = Object.values(d.invoices)
+      .filter((i) => i.status !== 'void' && !Array.isArray(i.lines) && (i.salesorders || []).some((x) => sos.has(x.number)))
+      .sort(newest);
+    const jobs = [...pos.map((p) => ({ po: p })), ...invs.map((i) => ({ inv: i }))];
+    let k = 0;
+    for (; k < jobs.length; k++) {
+      if (Date.now() > this.deadline || d.detailCalls.used >= cap) break;
+      this.set('Reading order lines for costing', { done: k, total: jobs.length });
+      const j = jobs[k];
+      d.detailCalls.used++;
+      try {
+        if (j.po) {
+          const body = await zoho.get(`/purchaseorders/${j.po.id}`);
+          d.poDetails[j.po.id] = { modified: j.po.modified, lines: poLines(body.purchaseorder || body.purchase_order || {}) };
+        } else {
+          const body = await zoho.get(`/invoices/${j.inv.id}`);
+          d.invoices[j.inv.id] = normalizeInvoice(body.invoice);
+        }
+      } catch (err) {
+        console.warn(`[sync] order lines ${j.po ? `PO ${j.po.number}` : `invoice ${j.inv.number}`}: ${err.message}`);
+      }
+      if (k % 50 === 49) await store.save();
+    }
+    d.detailsLeft = jobs.length - k;
+    return d.detailCalls.used >= cap ? 0 : jobs.length - k; // over the daily cap: wait for tomorrow, don't chain
   }
 
   set(message, progress = null) {
@@ -407,7 +495,8 @@ class Syncer {
       store.data.creditNotesAccess = false;
     }
 
-    const costsLeft = await this.traceCosts();
+    const linesLeft = await this.loadOrderLines();
+    const costsLeft = linesLeft + (await this.traceCosts());
 
     const remaining = toFetch.length - done;
     store.data.syncStartDate = start;
@@ -427,5 +516,5 @@ class Syncer {
 }
 
 module.exports = {
-  normalizeCreditNote, expenseSplit, Store, Syncer, needsCostTrace, normalizeInvoice, normalizeSalesOrder, normalizePurchaseOrder, normalizeExpense, soNumbersIn, addMonths,
+  stockLinesOnPOOrders, poLines, normalizeCreditNote, expenseSplit, Store, Syncer, needsCostTrace, normalizeInvoice, normalizeSalesOrder, normalizePurchaseOrder, normalizeExpense, soNumbersIn, addMonths,
 };

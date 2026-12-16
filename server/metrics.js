@@ -18,6 +18,7 @@
 const config = require('./config');
 const { addMonths } = require('./sync');
 const { tracedCost } = require('./cost-trace');
+const { matchPOLines, uncostedLines } = require('./po-lines');
 
 // Zoho sales order states that count as confirmed (order_status "open" in the API).
 const CONFIRMED = new Set(['open', 'confirmed', 'partially_invoiced', 'overdue']);
@@ -110,16 +111,39 @@ function buildModel(store, cfg = config.metrics) {
     .filter((p) => !['cancelled', 'draft', 'pending_approval', 'rejected', 'void'].includes(p.status));
   const soByNum = Object.fromEntries(salesorders.map((s) => [s.number, s]));
 
-  // 1. Spread each PO across the SOs it references.
-  const soCost = {}; const soPOs = {}; const unlinkedPOs = [];
+  // 2. Work out how much of each SO each invoice represents.
+  const soInvoiced = {}; const soSubTotal = {};
+  for (const inv of included) {
+    const base = inv.sub_total || inv.sales;
+    const sos = inv.salesorders || [];
+    const sumSub = sos.reduce((a, s) => a + (s.sub_total || 0), 0);
+    inv._portions = sos.map((s) => ({ number: s.number, amount: sos.length === 1 ? base : (sumSub > 0 ? base * (s.sub_total / sumSub) : base / sos.length) }));
+    for (const p of inv._portions) soInvoiced[p.number] = (soInvoiced[p.number] || 0) + p.amount;
+    for (const s of sos) soSubTotal[s.number] = Math.max(soSubTotal[s.number] || 0, s.sub_total || 0);
+  }
+
+  const invsBySO = {};
+  for (const inv of included) for (const p of inv._portions) (invsBySO[p.number] = invsBySO[p.number] || []).push(inv);
+  const fullyBilled = (n) => {
+    const so = soByNum[n];
+    if (so && (['invoiced', 'closed'].includes(so.status) || so.order_status === 'closed' || so.invoiced_status === 'invoiced')) return true;
+    return soSubTotal[n] > 0 && (soInvoiced[n] || 0) >= soSubTotal[n] - 0.01;
+  };
+
+  // 1. Match PO lines to what each invoice shipped (see po-lines.js); whatever can't be matched
+  // line by line (or a whole PO without line detail) is spread across the SOs it references.
+  const lines = matchPOLines(purchaseorders, data.poDetails || {}, invsBySO, fullyBilled);
+  const soCost = {}; const soPOs = {}; const unlinkedPOs = []; const wholeSOs = new Set();
   for (const po of purchaseorders) {
     if (!po.so_numbers.length) { unlinkedPOs.push(po); continue; }
+    if (!lines.lineLevel.has(po.id)) po.so_numbers.forEach((n) => wholeSOs.add(n));
+    const spread = lines.lineLevel.has(po.id) ? lines.pools[po.id] : po.total;
     const weights = po.so_numbers.map((n) => (soByNum[n] ? soByNum[n].total : 0));
     const sumW = weights.reduce((a, b) => a + b, 0);
     po.so_numbers.forEach((n, i) => {
       const share = sumW > 0 ? weights[i] / sumW : 1 / po.so_numbers.length;
-      soCost[n] = (soCost[n] || 0) + po.total * share;
-      (soPOs[n] = soPOs[n] || []).push(po.number);
+      soCost[n] = (soCost[n] || 0) + spread * share;
+      if (!lines.lineLevel.has(po.id) || Math.abs(spread) > 0.005) (soPOs[n] = soPOs[n] || []).push(po.number);
     });
   }
 
@@ -146,21 +170,11 @@ function buildModel(store, cfg = config.metrics) {
     unlinkedPOs.splice(k, 1);
   }
 
-  // 2. Work out how much of each SO each invoice represents.
-  const soInvoiced = {}; const soSubTotal = {};
-  for (const inv of included) {
-    const base = inv.sub_total || inv.sales;
-    const sos = inv.salesorders || [];
-    const sumSub = sos.reduce((a, s) => a + (s.sub_total || 0), 0);
-    inv._portions = sos.map((s) => ({ number: s.number, amount: sos.length === 1 ? base : (sumSub > 0 ? base * (s.sub_total / sumSub) : base / sos.length) }));
-    for (const p of inv._portions) soInvoiced[p.number] = (soInvoiced[p.number] || 0) + p.amount;
-    for (const s of sos) soSubTotal[s.number] = Math.max(soSubTotal[s.number] || 0, s.sub_total || 0);
-  }
-
   // POs tied to a sales order that has been invoiced: their full cost is already COGS on that
   // order, even when part of what they bought went into stock.
   const poVendor = Object.fromEntries(purchaseorders.map((p) => [p.id, p.vendor_name]));
-  const countedPOs = new Set(purchaseorders.filter((p) => p.so_numbers.some((n) => soInvoiced[n] > 0)).map((p) => p.id));
+  // (POs costed line by line aren't: their unsold units are stock, costed when they sell.)
+  const countedPOs = new Set(purchaseorders.filter((p) => !lines.lineLevel.has(p.id) && p.so_numbers.some((n) => soInvoiced[n] > 0)).map((p) => p.id));
   // POs tied to an invoice by the customer's PO # are COGS on that invoice too.
   custLinkedPOs.forEach((id) => countedPOs.add(id));
 
@@ -174,8 +188,21 @@ function buildModel(store, cfg = config.metrics) {
       (soPOs[p.number] || []).forEach((n) => poNumbers.add(n));
     }
     if (custPOCost[inv.id]) { poCost += custPOCost[inv.id]; custPONums[inv.id].forEach((n) => poNumbers.add(n)); }
-    const traced = poCost > 0 ? null : tracedCost(inv, data.costTrace, { inventoryFallback: cfg.inventoryCostFallback, countedPOs, poVendor });
-    if (poCost > 0) { inv.cost = r2(poCost); inv.cost_source = 'po'; }
+    if (lines.lineCost[inv.id]) { poCost += lines.lineCost[inv.id]; lines.linePOs[inv.id].forEach((n) => poNumbers.add(n)); }
+    const traceOpts = { inventoryFallback: cfg.inventoryCostFallback, countedPOs, countedLines: lines.pooledLines, poVendor };
+    // On an order costed line by line, products no PO on the order bought came from stock:
+    // cost those at their last paid price (unless a product line on the order couldn't be matched,
+    // whose spread may already cover them).
+    const sos = inv._portions.map((p) => p.number);
+    const lineLevelOrder = sos.some((n) => purchaseorders.some((po) => lines.lineLevel.has(po.id) && po.so_numbers.includes(n)));
+    if (poCost !== 0 && lineLevelOrder && !sos.some((n) => lines.itemPool.has(n) || wholeSOs.has(n))) {
+      const extra = uncostedLines(inv, lines);
+      const t = extra.length ? tracedCost({ ...inv, lines: extra }, data.costTrace, traceOpts) : null;
+      if (t) { poCost += t.cost; t.pos.forEach((n) => poNumbers.add(n)); }
+      else if (cfg.inventoryCostFallback) poCost += extra.reduce((a, l) => a + l.qty * (l.pp || 0), 0);
+    }
+    const traced = poCost !== 0 ? null : tracedCost(inv, data.costTrace, traceOpts);
+    if (poCost !== 0) { inv.cost = r2(poCost); inv.cost_source = 'po'; }
     else if (traced) { inv.cost = traced.cost; inv.cost_source = traced.inCogs ? 'in_cogs' : 'last_paid'; traced.pos.forEach((n) => poNumbers.add(n)); }
     else if (cfg.inventoryCostFallback && inv.inventory_cost > 0) { inv.cost = inv.inventory_cost; inv.cost_source = 'inventory'; }
     else { inv.cost = 0; inv.cost_source = 'none'; }
