@@ -142,6 +142,25 @@ function poLines(p) {
   }));
 }
 
+/** Bank feed transaction (GET /banktransactions list row) -> compact record. */
+function normalizeBankTxn(t) {
+  return {
+    id: String(t.transaction_id || t.imported_transaction_id),
+    account_id: String(t.account_id || ''),
+    date: t.date,
+    amount: Math.abs(num(t.amount ?? t.bcy_amount)),
+    dc: String(t.debit_or_credit || '').toLowerCase(),
+    type: String(t.transaction_type || '').toLowerCase(),
+    status: String(t.status || '').toLowerCase(),
+    source: t.source || '',
+    payee: (t.payee || '').trim(),
+    description: (t.description || '').trim(),
+    offset: (t.offset_account_name || '').trim(),
+    customer: (t.customer_name || '').trim(),
+    reference: t.reference_number || '',
+  };
+}
+
 /** Credit note detail (GET /creditnotes/:id) -> compact record. amount = credit before tax. */
 function normalizeCreditNote(d) {
   const total = num(d.bcy_total ?? d.total);
@@ -224,7 +243,7 @@ class Store {
 
   empty() {
     return {
-      invoices: {}, salesorders: {}, purchaseorders: {}, expenses: {}, creditnotes: {}, poDetails: {}, detailCalls: null, creditNotesAccess: null, costTrace: { items: {}, pos: {} },
+      invoices: {}, salesorders: {}, purchaseorders: {}, expenses: {}, creditnotes: {}, poDetails: {}, bank: null, bankAccess: null, detailCalls: null, creditNotesAccess: null, costTrace: { items: {}, pos: {} },
       lastSync: null, syncStartDate: null, partial: null,
     };
   }
@@ -404,6 +423,51 @@ class Syncer {
     return d.detailCalls.used >= cap ? 0 : jobs.length - k; // over the daily cap: wait for tomorrow, don't chain
   }
 
+  /**
+   * Bank accounts and their bank-feed transactions, for the cash report. Needs
+   * ZohoBooks.banking.READ: without it the rest of the sync carries on and admins are asked to
+   * reconnect. Accounts: active bank and credit card accounts Zoho has a feed or balance for.
+   */
+  async loadBank(start) {
+    const { zoho, store } = this;
+    const d = store.data;
+    this.set('Loading bank transactions');
+    try {
+      const list = (await zoho.get('/bankaccounts', { filter_by: 'Status.Active', per_page: 200 })).bankaccounts || [];
+      const accts = list.filter((a) => ['bank', 'credit_card'].includes(a.account_type) && a.is_active !== false
+        && (a.feeds_last_refresh_date || Number(a.bank_balance)));
+      const txns = {};
+      for (const a of accts) {
+        // All transactions, plus the uncategorized bank-feed lines (listed separately by Zoho).
+        for (const filter of ['Status.All', 'Status.Uncategorized']) {
+          const rows = await zoho.listAll('/banktransactions', 'banktransactions', { account_id: a.account_id, filter_by: filter });
+          for (const r of rows) {
+            const t = normalizeBankTxn({ account_id: a.account_id, ...r });
+            if (!t.date || t.date < start) continue;
+            if (!txns[t.id] || filter === 'Status.All') txns[t.id] = t;
+          }
+        }
+      }
+      d.bank = {
+        accounts: accts.map((a) => ({
+          id: String(a.account_id), name: a.account_name, type: a.account_type,
+          bank_balance: a.bank_balance === '' || a.bank_balance === undefined ? null : num(a.bank_balance),
+          refreshed: a.feeds_last_refresh_date || '',
+        })),
+        txns,
+      };
+      d.bankAccess = true;
+    } catch (err) {
+      if (/\((401|403)\)|not authori[sz]ed|scope/i.test(err.message)) {
+        console.warn(`[sync] bank transactions not readable: ${err.message}`);
+        d.bankAccess = false;
+      } else {
+        // Anything else (Zoho hiccup): keep the last bank data; the rest of the sync goes on.
+        console.warn(`[sync] bank transactions skipped this run: ${err.message}`);
+      }
+    }
+  }
+
   set(message, progress = null) {
     this.status = { ...this.status, state: 'syncing', message, progress };
   }
@@ -495,6 +559,8 @@ class Syncer {
       store.data.creditNotesAccess = false;
     }
 
+    await this.loadBank(start);
+
     const linesLeft = await this.loadOrderLines();
     const costsLeft = linesLeft + (await this.traceCosts());
 
@@ -516,5 +582,5 @@ class Syncer {
 }
 
 module.exports = {
-  stockLinesOnPOOrders, poLines, normalizeCreditNote, expenseSplit, Store, Syncer, needsCostTrace, normalizeInvoice, normalizeSalesOrder, normalizePurchaseOrder, normalizeExpense, soNumbersIn, addMonths,
+  normalizeBankTxn, stockLinesOnPOOrders, poLines, normalizeCreditNote, expenseSplit, Store, Syncer, needsCostTrace, normalizeInvoice, normalizeSalesOrder, normalizePurchaseOrder, normalizeExpense, soNumbersIn, addMonths,
 };

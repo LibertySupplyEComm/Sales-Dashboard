@@ -195,6 +195,40 @@
         </div>
       </section>
 
+      <!-- ===================== CASH (sales login only) ===================== -->
+      <section class="section" data-section="cash">
+        <div class="filters" style="margin-bottom:18px">
+          <label class="muted" for="cash-month" style="font-size:13px">Month</label>
+          <select id="cash-month" aria-label="Cash month"></select>
+          <span class="muted" id="cash-accts" style="font-size:12px;margin-left:auto"></span>
+        </div>
+        <div id="cash-banner"></div>
+        <div class="kpis" id="cash-kpis"></div>
+        <div class="grid cols-2">
+          <div class="card">
+            <div class="card-head"><h2 id="cash-title">Cash flow</h2><span class="hint" id="cash-hint"></span></div>
+            <div class="table-wrap" id="cash-table"></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2>Cash vs profit</h2><span class="hint">bank vs the P&amp;L, same month</span></div>
+            <div class="table-wrap" id="cash-vs"></div>
+            <div class="card-head" style="margin-top:18px"><h2>Card spending</h2><span class="hint" id="card-hint"></span></div>
+            <div class="table-wrap" id="cash-cards"></div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <h2>Money in vs money out</h2><span class="hint">last 12 months · click a month</span>
+            <div class="right legend"><span><i class="sw" style="background:var(--series-3)"></i>Money in</span><span><i class="sw" style="background:var(--series-2)"></i>Money out</span></div>
+          </div>
+          <div class="chart-box"><canvas id="chart-cash-trend"></canvas></div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>Bank balance</h2><span class="hint">checking, end of each month</span></div>
+          <div class="chart-box" style="height:220px"><canvas id="chart-cash-balance"></canvas></div>
+        </div>
+      </section>
+
       <!-- ===================== REPS ===================== -->
       <section class="section" data-section="reps">
         <div class="grid cols-2e">

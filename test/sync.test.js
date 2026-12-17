@@ -146,3 +146,34 @@ test("reads line detail of POs tied to sales orders, re-reads only changed ones,
   assert.strictEqual(s2.data.detailsLeft, 1);
   assert.strictEqual(s2.data.partial, null); // capped for the day: no chained runs
 });
+
+test('bank feeds load for the cash report; without the banking scope the sync still finishes and flags it', async () => {
+  const z = fakeZoho();
+  const baseGet = z.get; const baseList = z.listAll;
+  z.get = async (p, q) => (p === '/bankaccounts' ? { bankaccounts: [
+    { account_id: 'b1', account_name: 'Checking', account_type: 'bank', bank_balance: 1000, feeds_last_refresh_date: '2026-12-16' },
+    { account_id: 'x', account_name: 'Petty Cash', account_type: 'cash', bank_balance: 50 },
+  ] } : baseGet(p, q));
+  z.listAll = async (p, k, q) => {
+    if (p !== '/banktransactions') return baseList(p, k, q);
+    if (q.filter_by === 'Status.Uncategorized') return [{ transaction_id: 't2', date: '2026-12-10', amount: 80, debit_or_credit: 'debit', status: 'uncategorized', payee: 'Remote deposit' }];
+    return [
+      { transaction_id: 't1', date: '2026-12-03', amount: 300, debit_or_credit: 'credit', transaction_type: 'vendor_payment', status: 'categorized', payee: 'Stelfast' },
+      { transaction_id: 'old', date: '2001-01-01', amount: 5, debit_or_credit: 'debit', transaction_type: 'deposit' },
+    ];
+  };
+  const s = new Store();
+  await new Syncer(z, s).sync();
+  assert.strictEqual(s.data.bankAccess, true);
+  assert.deepStrictEqual(s.data.bank.accounts.map((a) => a.id), ['b1']);
+  assert.deepStrictEqual(Object.keys(s.data.bank.txns).sort(), ['t1', 't2']);
+  assert.strictEqual(s.data.bank.txns.t2.status, 'uncategorized');
+
+  const noScope = fakeZoho();
+  const g2 = noScope.get;
+  noScope.get = async (p, q) => { if (p === '/bankaccounts') throw new Error('Zoho GET /bankaccounts failed (401): You are not authorized to perform this operation'); return g2(p, q); };
+  const s2 = new Store();
+  await new Syncer(noScope, s2).sync();
+  assert.ok(s2.data.lastSync);
+  assert.strictEqual(s2.data.bankAccess, false);
+});

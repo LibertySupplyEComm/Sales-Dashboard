@@ -20,6 +20,7 @@ const fmtDate = (iso) => (iso ? new Date(`${iso}T12:00:00`).toLocaleDateString('
 const daysAgo = (iso) => Math.round((Date.now() - Date.parse(`${iso}T12:00:00`)) / 864e5);
 
 const ICONS = {
+  cash: '<rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6 10v4M18 10v4"/>',
   pnl: '<path d="M4 3h16v18H4z"/><path d="M8 7h8M8 11h8M8 15h5"/>',
   overview: '<path d="M3 13h8V3H3zM13 21h8V11h-8zM3 21h8v-6H3zM13 3v6h8V3z"/>',
   accounts: '<path d="M16 11a4 4 0 1 0-8 0M3 21a9 9 0 0 1 18 0"/><circle cx="12" cy="7" r="4"/>',
@@ -44,6 +45,7 @@ const SECTIONS = [
   { key: 'orders', label: 'Orders & A/R', dot: '--series-4' },
   { key: 'reps', label: 'Sales Reps', dot: '--series-7', admin: true },
   { key: 'pnl', label: 'P&L', dot: '--series-3', admin: true },
+  { key: 'cash', label: 'Cash', dot: '--series-7', admin: true },
 ];
 
 const state = {
@@ -170,7 +172,7 @@ function go(section) {
   state.section = allowed.includes(section) ? section : 'overview';
   history.replaceState(null, '', `#${state.section}`);
   document.querySelectorAll('.section').forEach((s) => s.classList.toggle('active', s.dataset.section === state.section));
-  $('#period-filters').style.display = state.section === 'pnl' ? 'none' : '';
+  $('#period-filters').style.display = ['pnl', 'cash'].includes(state.section) ? 'none' : '';
   renderNav();
   $('#sidebar').classList.remove('open');
   const label = SECTIONS.find((s) => s.key === state.section).label;
@@ -237,12 +239,12 @@ function renderBanners() {
   const sync = d.sync || {};
   const isAdmin = state.me.user.role === 'admin';
   const tokenProblem = sync.state === 'error' && /grant code|token|not connected/i.test(sync.lastError || '');
-  const needsCredits = !state.me.demo && isAdmin && d.creditNotesAccess === false && sync.state !== 'syncing';
+  const needsCredits = !state.me.demo && isAdmin && (d.creditNotesAccess === false || d.bankAccess === false) && sync.state !== 'syncing';
   if (!state.me.demo && isAdmin && (sync.connected === false || tokenProblem || needsCredits)) {
     b.push(sync.keysSet === false
       ? '<div class="banner warn">Zoho Books isn\'t connected yet. Add <code>ZOHO_CLIENT_ID</code> and <code>ZOHO_CLIENT_SECRET</code> in Netlify (Site configuration → Environment variables), then redeploy.</div>'
-      : `<div class="banner warn connect"><b>${needsCredits && !tokenProblem && sync.connected !== false ? 'Reconnect Zoho Books to include credit notes &amp; refunds.' : 'Connect Zoho Books.'}</b> In the Zoho API console, open your Self Client → <b>Generate Code</b>, paste this scope, pick 10 minutes, and paste the code here:
-          <div class="scope"><code>ZohoBooks.invoices.READ,ZohoBooks.salesorders.READ,ZohoBooks.purchaseorders.READ,ZohoBooks.expenses.READ,ZohoBooks.creditnotes.READ</code></div>
+      : `<div class="banner warn connect"><b>${needsCredits && !tokenProblem && sync.connected !== false ? (d.bankAccess === false ? 'Reconnect Zoho Books to turn on the cash report (bank feeds).' : 'Reconnect Zoho Books to include credit notes &amp; refunds.') : 'Connect Zoho Books.'}</b> In the Zoho API console, open your Self Client → <b>Generate Code</b>, paste this scope, pick 10 minutes, and paste the code here:
+          <div class="scope"><code>ZohoBooks.invoices.READ,ZohoBooks.salesorders.READ,ZohoBooks.purchaseorders.READ,ZohoBooks.expenses.READ,ZohoBooks.creditnotes.READ,ZohoBooks.banking.READ</code></div>
           <form id="zoho-connect"><input name="code" placeholder="1000.xxxx…" autocomplete="off" required><button type="submit">Connect</button><span class="msg"></span></form></div>`);
   } else if (!state.me.demo && !d.lastSync && sync.state !== 'error') {
     b.push(sync.connected === false
@@ -272,13 +274,14 @@ function renderBanners() {
 }
 
 function renderSection() {
-  const fn = { overview: renderOverview, accounts: renderAccounts, profit: renderProfit, shipping: renderShipping, orders: renderOrders, reps: renderReps, pnl: renderPnl }[state.section];
+  const fn = { overview: renderOverview, accounts: renderAccounts, profit: renderProfit, shipping: renderShipping, orders: renderOrders, reps: renderReps, pnl: renderPnl, cash: renderCash }[state.section];
   fn && fn();
 }
 
 function headerSub() {
   const d = state.data;
   if (state.section === 'pnl') { $('#page-sub').textContent = 'Entire business · monthly profit & loss'; return; }
+  if (state.section === 'cash') { $('#page-sub').textContent = 'Entire business · cash basis, from the bank feeds in Zoho'; return; }
   $('#page-sub').textContent = `${d.scope.label} · ${d.period.label} (${fmtDate(d.period.start)} – ${fmtDate(d.period.end)})`;
 }
 
@@ -739,6 +742,139 @@ function openPnlGroup(m, group) {
     { key: 'description', label: 'Description', render: (r) => `<span class="muted">${esc([r.vendor, r.description].filter(Boolean).join(' · ') || '—')}</span>` },
     { key: 'amount', label: 'Amount', num: true, render: (r) => money2(r.amount) },
   ], entries, { empty: 'No expenses on this line.' });
+}
+
+// ------------------------------------------------------------------ Cash basis (sales login only)
+async function renderCash() {
+  if (!state.cash || state.cashFor !== state.lastSync) {
+    $('#cash-table').innerHTML = '<div class="spinner"></div>';
+    try { state.cash = await api('/api/cash'); state.cashFor = state.lastSync; } catch (e) { $('#cash-table').innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+  }
+  const c = state.cash;
+  const months = c.months;
+  const noData = !c.accounts.length;
+  $('#cash-banner').innerHTML = noData
+    ? `<div class="banner warn">${c.access === false
+      ? '<b>Zoho Books needs the banking permission.</b> Reconnect Zoho (banner above) with the scope that ends in <code>ZohoBooks.banking.READ</code>; the bank feeds load on the next sync.'
+      : '<b>No bank feed loaded yet.</b> Bank transactions load with the next sync.'}</div>`
+    : '';
+  if (!state.cashMonth || !months.some((m) => m.month === state.cashMonth)) state.cashMonth = months[months.length - 1].month;
+  const sel = $('#cash-month');
+  sel.innerHTML = months.slice().reverse().map((m) => `<option value="${m.month}"${m.month === state.cashMonth ? ' selected' : ''}>${m.label}${m.partial ? ' (to date)' : ''}</option>`).join('');
+  sel.onchange = () => { state.cashMonth = sel.value; renderCash(); };
+  $('#cash-accts').textContent = c.accounts.map((a) => `${a.name}${a.refreshed ? ` · feed ${fmtDate(a.refreshed)}` : ''}`).join(' · ');
+
+  const i = months.findIndex((m) => m.month === state.cashMonth);
+  const cur = months[i]; const prev = months[i - 1] || null;
+  const full = months.filter((m) => !m.partial && (m.cashIn || m.cashOut));
+  const avg = (f) => (full.length ? full.reduce((a, m) => a + f(m), 0) / full.length : 0);
+
+  $('#cash-kpis').innerHTML = [
+    tile({ label: 'Money in', value: money(cur.cashIn), meta: prev ? `${delta(cur.cashIn, prev.cashIn)} <span>vs ${prev.label}</span>` : '', accent: '--series-3', iconName: 'dollar' }),
+    tile({ label: 'Money out', value: money(cur.cashOut), meta: prev ? `${delta(cur.cashOut, prev.cashOut, { invert: true })} <span>vs ${prev.label}</span>` : '', accent: '--series-2', iconName: 'receipt' }),
+    tile({ label: 'Net cash flow', value: money(cur.net), meta: `<span>${cur.net >= 0 ? 'more came in than went out' : 'more went out than came in'}</span>`, accent: cur.net >= 0 ? '--series-7' : '--series-8', iconName: 'profit' }),
+    tile({ label: cur.partial ? 'Bank balance now' : 'Bank balance, month end', value: cur.endBalance === null ? '—' : money(cur.endBalance), meta: prev && prev.endBalance !== null && cur.endBalance !== null ? `${delta(cur.endBalance, prev.endBalance)} <span>vs end of ${prev.label}</span>` : '<span>checking</span>', accent: '--series-1', iconName: 'cash' }),
+  ].join('');
+
+  $('#cash-title').textContent = `Cash flow · ${cur.label}`;
+  $('#cash-hint').textContent = `${cur.lines.length} bank lines${cur.uncategorized ? ` · ${cur.uncategorized} not yet categorized in Zoho` : ''}`;
+  const val = (list, g) => (m) => ((m[list].find((x) => x.group === g) || {}).amount || 0);
+  const line = (label, f, { cls = '', indent = false, group = null, sign = 1 } = {}) => {
+    const v = f(cur) * sign;
+    return `<tr class="${cls}${group ? ' pnl-click' : ''}"${group ? ` data-group="${esc(group)}"` : ''}>
+      <td class="name"${indent ? ' style="padding-left:24px;font-weight:500"' : ''}>${label}</td>
+      <td class="num tabnum${v < 0 ? ' neg' : ''}">${money(v)}</td>
+      <td class="num tabnum muted">${prev ? money(f(prev) * sign) : '—'}</td>
+      <td class="num tabnum muted">${money(avg(f) * sign)}</td>
+    </tr>`;
+  };
+  const here = (list, names) => names.filter((g) => [cur, prev].some((m) => m && m[list].some((x) => x.group === g)));
+  $('#cash-table').innerHTML = `<table class="pnl"><thead><tr><th>Line</th><th class="num">${esc(cur.label)}</th><th class="num">${prev ? esc(prev.label) : 'Prior'}</th><th class="num">12-mo avg</th></tr></thead><tbody>
+    ${here('inGroups', c.inGroups).map((g) => line(esc(g), val('inGroups', g), { indent: true, group: g })).join('')}
+    ${line('Total money in', (m) => m.cashIn, { cls: 'sub-total' })}
+    ${here('outGroups', c.outGroups).map((g) => line(esc(g), val('outGroups', g), { indent: true, group: g, sign: -1 })).join('')}
+    ${line('Total money out', (m) => m.cashOut, { cls: 'sub-total', sign: -1 })}
+    ${line('Net cash flow', (m) => m.net, { cls: 'total grand' })}
+  </tbody></table>
+  ${c.unconfirmed.count ? `<p class="muted" style="font-size:12px;margin:10px 4px 0">${c.unconfirmed.count} line${c.unconfirmed.count === 1 ? '' : 's'} (${money(c.unconfirmed.amount)}) entered by hand in Zoho never matched the bank feed, so they aren't counted.</p>` : ''}`;
+  $('#cash-table').querySelectorAll('tr[data-group]').forEach((tr) => tr.addEventListener('click', () => openCashGroup(cur, tr.dataset.group)));
+
+  // Cash vs the accrual P&L for the same month.
+  const collected = val('inGroups', 'Customer payments')(cur);
+  const row = (label, v, cls = '') => `<tr class="${cls}"><td class="name">${label}</td><td class="num tabnum${v < 0 ? ' neg' : ''}">${v === null ? '—' : money(v)}</td></tr>`;
+  $('#cash-vs').innerHTML = `<table class="pnl"><tbody>
+    ${row('Invoiced <span class="muted">(P&amp;L revenue)</span>', cur.revenue)}
+    ${row('Collected from customers', collected)}
+    ${row('Collected minus invoiced', cur.revenue === null ? null : collected - cur.revenue, 'sub-total')}
+    ${row('Net profit <span class="muted">(P&amp;L)</span>', cur.netProfit)}
+    ${row('Net cash flow <span class="muted">(bank)</span>', cur.net)}
+    ${row('Cash minus profit', cur.netProfit === null ? null : cur.net - cur.netProfit, 'sub-total')}
+  </tbody></table>
+  <p class="muted" style="font-size:12px;margin:10px 4px 0">The P&amp;L counts a sale when it's invoiced and a cost when it's ordered. Cash counts them when the money moves, so customers paying late or bills paid early show up here first.</p>`;
+
+  $('#card-hint').textContent = c.cards.length ? `${c.cards.map((a) => a.name).join(', ')} · paid off through "Credit card payments"` : 'no card feed';
+  const cards = $('#cash-cards');
+  if (!cur.cardGroups.length) cards.innerHTML = '<div class="empty">No card purchases this month.</div>';
+  else {
+    cards.innerHTML = `<table class="pnl"><tbody>${cur.cardGroups.map((g) => `<tr class="pnl-click" data-card="${esc(g.group)}"><td class="name" style="font-weight:500">${esc(g.group)} <span class="muted">· ${g.count}</span></td><td class="num tabnum">${money(g.amount)}</td></tr>`).join('')}
+      <tr class="sub-total"><td class="name">Charged on cards</td><td class="num tabnum">${money(cur.cardSpend)}</td></tr></tbody></table>`;
+    cards.querySelectorAll('tr[data-card]').forEach((tr) => tr.addEventListener('click', () => openCardGroup(cur, tr.dataset.card)));
+  }
+
+  makeChart('chart-cash-trend', {
+    type: 'bar',
+    data: {
+      labels: months.map((m) => m.label + (m.partial ? '*' : '')),
+      datasets: [
+        { label: 'Money in', data: months.map((m) => m.cashIn), ...barStyle(css('--series-3')) },
+        { label: 'Money out', data: months.map((m) => m.cashOut), ...barStyle(css('--series-2')) },
+      ],
+    },
+    options: {
+      maintainAspectRatio: false, interaction: { mode: 'index', intersect: false },
+      scales: { x: catAxis, y: moneyAxis({ beginAtZero: true }) },
+      onClick: (_e, els) => { if (els.length) { state.cashMonth = months[els[0].index].month; renderCash(); } },
+      plugins: { legend: { display: false }, tooltip: { callbacks: {
+        label: (x) => ` ${x.dataset.label}: ${money(x.raw)}`,
+        afterBody: (items) => { const m = months[items[0].dataIndex]; return [`Net: ${money(m.net)}`, ...(m.partial ? ['Month to date'] : [])]; },
+      } } },
+    },
+  });
+  const bal = months.filter((m) => m.endBalance !== null);
+  makeChart('chart-cash-balance', {
+    type: 'line',
+    data: { labels: bal.map((m) => m.label + (m.partial ? '*' : '')), datasets: [{ label: 'Balance', data: bal.map((m) => m.endBalance), borderColor: css('--series-1'), backgroundColor: css('--series-1'), borderWidth: 2, pointRadius: 4, tension: 0.25 }] },
+    options: {
+      maintainAspectRatio: false, interaction: { mode: 'index', intersect: false },
+      scales: { x: catAxis, y: moneyAxis() },
+      plugins: { legend: { display: false }, tooltip: { callbacks: { label: (x) => ` Balance: ${money(x.raw)}` } } },
+    },
+  });
+}
+
+function cashLinesDrawer(title, sub, rows, cols) {
+  openDrawer(`<h2>${esc(title)}</h2><div class="muted" style="margin-bottom:16px">${sub}</div><div class="card"><div class="table-wrap" id="cash-lines"></div></div>`);
+  table($('#cash-lines'), 'cash-lines', cols, rows, { empty: 'No bank lines.' });
+}
+
+function openCashGroup(m, group) {
+  const rows = m.lines.filter((l) => l.group === group);
+  cashLinesDrawer(group, `${esc(m.label)} · ${money2(Math.abs(rows.reduce((a, r) => a + r.amount, 0)))} from ${rows.length} bank line${rows.length === 1 ? '' : 's'}`, rows, [
+    { key: 'date', label: 'Date', render: (r) => `<span class="muted">${fmtDate(r.date)}</span>` },
+    { key: 'payee', label: 'Payee / description', cls: 'name', render: (r) => `${esc(r.payee || r.description || '—')}${r.payee && r.description ? `<div class="muted" style="font-size:12px">${esc(r.description)}</div>` : ''}` },
+    { key: 'zoho', label: 'In Zoho', render: (r) => (r.status === 'uncategorized' ? '<span class="chip">not categorized</span>' : `<span class="muted">${esc(r.zoho.replace(/_/g, ' '))}</span>`) },
+    { key: 'amount', label: 'Amount', num: true, render: (r) => money2(r.amount) },
+  ]);
+}
+
+function openCardGroup(m, group) {
+  const rows = m.cardLines.filter((l) => l.group === group);
+  cashLinesDrawer(`Card · ${group}`, `${esc(m.label)} · ${money2(rows.reduce((a, r) => a + r.amount, 0))} from ${rows.length} charge${rows.length === 1 ? '' : 's'}`, rows, [
+    { key: 'date', label: 'Date', render: (r) => `<span class="muted">${fmtDate(r.date)}</span>` },
+    { key: 'payee', label: 'Merchant', cls: 'name', render: (r) => esc(r.payee || r.description || '—') },
+    { key: 'account', label: 'Card', render: (r) => `<span class="muted">${esc(r.account)}</span>` },
+    { key: 'amount', label: 'Amount', num: true, render: (r) => money2(r.amount) },
+  ]);
 }
 
 // ------------------------------------------------------------------ backlog / held breakdown

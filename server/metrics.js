@@ -242,7 +242,7 @@ function buildModel(store, cfg = config.metrics) {
     .sort((a, b) => (a.date < b.date ? -1 : 1));
 
   const model = {
-    invoices: included, drafts, credits, creditNotesAccess: data.creditNotesAccess ?? null, salesorders, purchaseorders, unlinkedPOs,
+    invoices: included, drafts, credits, creditNotesAccess: data.creditNotesAccess ?? null, bankAccess: data.bankAccess ?? null, salesorders, purchaseorders, unlinkedPOs,
     // Shipping & postage only (the dashboard); allExpenses feeds the admin P&L.
     expenses: allExpenses.filter((e) => isShipping(e.account_name)),
     allExpenses,
@@ -435,6 +435,7 @@ function dashboard(model, scope, period, today = todayIn()) {
       amount: c.amount, invoice_numbers: c.invoice_numbers || [], status: c.status,
     })),
     creditNotesAccess: model.creditNotesAccess,
+    bankAccess: model.bankAccess,
     customers,
     invoices: cur.slice().sort((a, b) => (a.date < b.date ? 1 : -1)).map(invoiceRow),
     openOrders: openSOs.slice(0, 200),

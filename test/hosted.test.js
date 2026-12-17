@@ -69,6 +69,7 @@ test('sync with a time limit loads newest invoices first and resumes next run', 
     requestCount: 0,
     async listAll(p) { return p === '/invoices' ? rows : []; },
     async get(p) {
+      if (!p.startsWith('/invoices/')) return {};
       const id = p.split('/').pop(); fetched.push(id);
       return { invoice: { invoice_id: id, date: `2026-0${id}-15`, status: 'sent', customer_id: 'c', bcy_total: 100, bcy_tax_total: 0, last_modified_time: 't' } };
     },

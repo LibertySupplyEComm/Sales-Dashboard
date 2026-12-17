@@ -98,6 +98,14 @@ function createApp({ store, syncStatus, triggerSync, beforeData, connectZoho, sc
     res.json(require('./pnl').buildPnl(metrics.buildModel(store), metrics.todayIn(), 12));
   }));
 
+  app.get('/api/cash', auth.requireAdmin, withData((_req, res) => {
+    const model = metrics.buildModel(store);
+    const today = metrics.todayIn();
+    const pnl = require('./pnl').buildPnl(model, today, 12);
+    const cash = require('./cash').buildCash(store.data.bank, pnl, today, 12, model.purchaseorders.map((p) => p.vendor_name));
+    res.json({ ...cash, access: store.data.bankAccess ?? null });
+  }));
+
   app.get('/api/sync', auth.requireUser, withData((_req, res) => res.json(syncStatus())));
 
   app.post('/api/internal/scheduled-sync', async (req, res, next) => {

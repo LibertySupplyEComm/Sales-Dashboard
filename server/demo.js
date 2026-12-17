@@ -140,8 +140,52 @@ function generateDemoData(startDate) {
       reference_number: '', amount, total: amount, invoice_numbers: [src.number], lines: [], modified: 't',
     };
   }
+  data.bankAccess = true;
+  data.bank = demoBank(data, today, rand);
   data.purchaseorders.stock1 = { id: 'stock1', number: `PO-${pad(poN++)}`, date: today, status: 'open', vendor_name: 'Global Industrial', reference_number: 'Stock replenishment', so_numbers: [], total: 1840.55 };
   return data;
+}
+
+/** Bank-feed lines for the cash report: customer payments, supplier payments, payroll, card bills. */
+function demoBank(data, today, rand) {
+  const txns = {}; let n = 1;
+  const add = (account_id, date, amount, dc, type, payee, description, status = 'categorized', offset = '') => {
+    if (date > today) return;
+    const id = `bt${n++}`;
+    txns[id] = { id, account_id, date, amount: Math.round(amount * 100) / 100, dc, type, status, source: 'feed', payee, description, offset, customer: type === 'customer_payment' ? payee : '', reference: '' };
+  };
+  const plusDays = (iso, d) => new Date(Date.parse(`${iso}T00:00:00Z`) + d * 864e5).toISOString().slice(0, 10);
+  const start = addMonths(`${today.slice(0, 7)}-01`, -12);
+  for (const inv of Object.values(data.invoices)) {
+    if (inv.status === 'draft' || inv.date < start) continue;
+    const paid = plusDays(inv.date, 20 + Math.floor(rand() * 30));
+    add('chk', paid, inv.total, 'debit', rand() < 0.85 ? 'customer_payment' : '', inv.customer_name, `DEPOSIT ${inv.number}`, rand() < 0.85 ? 'categorized' : 'uncategorized');
+  }
+  for (const po of Object.values(data.purchaseorders)) {
+    if (po.date < start) continue;
+    add('chk', plusDays(po.date, 10 + Math.floor(rand() * 20)), po.total, 'credit', 'vendor_payment', po.vendor_name, `ACH ${po.vendor_name}`);
+  }
+  for (let m = start; m <= today; m = addMonths(m, 1)) {
+    for (const day of ['05', '19']) add('chk', `${m.slice(0, 8)}${day}`, 9200 + rand() * 900, 'credit', 'expense', 'Gusto', 'GUSTO PAYROLL NET PAY', 'categorized', 'Salaries and Employee Wages');
+    add('chk', `${m.slice(0, 8)}01`, 4500, 'credit', 'expense', 'Landlord LLC', 'RENT', 'categorized', 'Rent Expense');
+    add('chk', `${m.slice(0, 8)}15`, 2100 + rand() * 600, 'credit', 'expense', 'IRS', 'IRS USATAXPYMT', 'categorized', 'Payroll Tax');
+    add('chk', `${m.slice(0, 8)}28`, 14, 'credit', 'expense', 'Bank', 'MONTHLY SERVICE CHARGE', 'uncategorized');
+    let card = 0;
+    for (let k = 0; k < 14; k++) {
+      const amt = 40 + rand() * 600; card += amt;
+      const [payee, offset] = [['Shell Oil', 'Fuel/Mileage Expenses'], ['UPS', 'Postage'], ['Amazon', ''], ['Google Workspace', 'IT and Internet Expenses'], ['Uline', '']][k % 5];
+      add('amex', `${m.slice(0, 8)}${String(1 + Math.floor(rand() * 27)).padStart(2, '0')}`, amt, 'credit', offset ? 'expense' : '', payee, payee.toUpperCase(), offset ? 'categorized' : 'uncategorized', offset);
+    }
+    add('chk', `${m.slice(0, 8)}24`, card, 'credit', 'card_payment', 'American Express', 'AMEX EPAYMENT ACH PMT');
+    add('amex', `${m.slice(0, 8)}24`, card, 'debit', 'card_payment', 'Payment', 'PAYMENT RECEIVED - THANK YOU');
+  }
+  return {
+    accounts: [
+      { id: 'chk', name: 'Business Checking ...0000', type: 'bank', bank_balance: 58250.4, refreshed: today },
+      { id: 'amex', name: 'Business Card', type: 'credit_card', bank_balance: 6120.15, refreshed: today },
+    ],
+    txns,
+  };
 }
 
 module.exports = { generateDemoData, DEMO_REPS: REPS };

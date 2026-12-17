@@ -33,6 +33,7 @@ Every page opens on **This Month** and can be switched to Last Month, This Quart
 * **P&L** (sales login only) = a monthly profit & loss for the whole business:
   revenue (sales excl. tax) − product cost (POs / last paid, as above) − shipping & postage − **cost of labor** (`Cost of labor - COGS`, `Contract labor`) = gross profit; − operating expenses (every other Zoho expense, grouped: payroll & benefits, rent & facilities, vehicles & travel, software, office, marketing, insurance, professional services, fees, taxes & general, other) = net profit.
   Expenses booked to Zoho's *Cost of Goods Sold* accounts (purchases made outside a PO) are counted on an **Other** line. Asset purchases like equipment count on an **Equipment & assets** line: every Zoho expense is counted. Expenses split across several accounts ("Itemized") count on each account. Expenses entered as Zoho *bills* or journals aren't included (the dashboard reads the Expenses module). Click a line to see the Zoho expenses behind it. Account-to-line mapping: `server/pnl.js`.
+* **Cash** (sales login only) = a cash-basis report from the bank feeds Zoho Books already pulls (checking and the business card): money in vs money out each month, grouped (customer payments, suppliers, credit card payments, payroll, taxes, rent…), net cash flow, and the checking balance at each month end (today's feed balance walked back). Every bank-feed line counts, whether it's been categorized in Zoho or not; lines typed into Zoho by hand that never matched the bank aren't counted. Card purchases aren't cash until the card is paid, so they show under **Card spending** and the card bill counts as *Credit card payments*. A side panel compares cash collected and net cash flow with the accrual P&L for the same month. Needs the `ZohoBooks.banking.READ` scope. Grouping rules: `server/cash.js`.
 * **Shipping & postage (company)** = expenses booked to the `Shipping & postage` / `Postage` expense accounts.
 * **Shipping allocation (rep)** = company shipping & postage × the rep's share of company sales for the same period. Zoho's shipping expenses are weekly lump sums that aren't tied to orders, so sales share is the fair split.
 * **Average monthly sales** = the account's last 12 months of sales ÷ 12 (or ÷ the months since their first order, if they're newer than that).
@@ -52,7 +53,7 @@ Open http://localhost:3000 and sign in as **sales / demo** (whole business) or *
 1. Go to https://api-console.zoho.com → **Add Client** → **Self Client** → Create. Copy the **Client ID** and **Client Secret** into `.env` (copy `.env.example` to `.env` first).
 2. In the Self Client, open **Generate Code**, enter this scope, and set the time to 10 minutes:
    ```
-   ZohoBooks.invoices.READ,ZohoBooks.salesorders.READ,ZohoBooks.purchaseorders.READ,ZohoBooks.expenses.READ,ZohoBooks.creditnotes.READ
+   ZohoBooks.invoices.READ,ZohoBooks.salesorders.READ,ZohoBooks.purchaseorders.READ,ZohoBooks.expenses.READ,ZohoBooks.creditnotes.READ,ZohoBooks.banking.READ
    ```
    The dashboard only needs **read** access. It never changes anything in Zoho.
 3. Exchange that code for a long-lived refresh token, then paste the printed line into `.env`:
@@ -109,7 +110,7 @@ After adding these, redeploy once (Deploys → Trigger deploy) so the functions 
 
 **Connect Zoho:** sign in as an admin. The dashboard shows a **Connect Zoho Books** box. In the Zoho API console, open your Self Client → **Generate Code**, enter this scope, choose 10 minutes, and paste the code into the box:
 ```
-ZohoBooks.invoices.READ,ZohoBooks.salesorders.READ,ZohoBooks.purchaseorders.READ,ZohoBooks.expenses.READ,ZohoBooks.creditnotes.READ
+ZohoBooks.invoices.READ,ZohoBooks.salesorders.READ,ZohoBooks.purchaseorders.READ,ZohoBooks.expenses.READ,ZohoBooks.creditnotes.READ,ZohoBooks.banking.READ
 ```
 The site swaps the code for a permanent key kept in its private storage and starts loading data. If Zoho ever revokes access, the box comes back; just paste a new code. (You can also set `ZOHO_REFRESH_TOKEN` as an environment variable, from `npm run zoho-token`.)
 
