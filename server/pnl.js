@@ -59,6 +59,61 @@ function classify(accountName, shippingAccounts = config.sync.shippingExpenseAcc
   return { line: 'opex', group: 'Taxes & general' };
 }
 
+// Text Zoho copies from the bank / card feed when a feed line is categorized.
+const FEED_RE = /\b(authorized on|ach|zelle|recurring payment|business to business|online transfer|money transfer|withdrawal|purchase authorized|eepay|pos purchase|debit card)\b/i;
+const isFeed = (e) => FEED_RE.test(`${e.description || ''}`);
+const days = (a, b) => Math.abs(Date.parse(a) - Date.parse(b)) / 864e5;
+const words = (s) => String(s || '').toUpperCase().replace(/[^A-Z0-9]+/g, ' ').trim();
+const GENERIC = new Set(['AMERICAN', 'NATIONAL', 'GLOBAL', 'ONLINE', 'INDUSTRIAL', 'GENERAL', 'UNITED', 'THE', 'NEW', 'NORTH', 'SOUTH', 'EAST', 'WEST', 'CENTRAL', 'SUPPLY', 'SUPPLIES', 'PRODUCTS', 'SALES']);
+
+/** What to look for in a card / bank line to recognize a PO vendor ("ZORO", "BOX PARTNERS"). */
+function vendorKey(name) {
+  const w = words(name).split(' ').filter((x) => !['INC', 'LLC', 'CO', 'CORP', 'LTD'].includes(x));
+  if (!w.length || w[0] === 'ONLINE') return '';
+  return w[0].length >= 5 && !GENERIC.has(w[0]) ? w[0] : w.slice(0, 2).join(' ');
+}
+
+/**
+ * Expenses that would count a cost twice:
+ *  - a card / bank payment to a PO vendor booked to a Zoho Cost of Goods Sold account: that
+ *    purchase is already product cost through its PO;
+ *  - a hand-entered payroll total within 3 days of an ADP payroll run that's also in Zoho from
+ *    the bank feed;
+ *  - the same payment entered twice: once by hand, once from the bank feed (same amount to the
+ *    cent, within 3 days, same P&L line).
+ * Returns Map(expense id -> reason).
+ */
+function duplicates(expenses, poVendorNames = []) {
+  const out = new Map();
+  const keys = [...new Set(poVendorNames.map(vendorKey).filter((k) => k.length >= 4))];
+  const hasVendor = (e) => {
+    const t = ` ${words(`${e.vendor_name} ${e.description}`)} `;
+    return keys.some((k) => t.includes(` ${k}`));
+  };
+  for (const e of expenses) {
+    if (ZOHO_COGS.has(key(e.account_name)) && hasVendor(e)) out.set(e.id, 'Paid to a PO vendor: already counted as product cost on the PO');
+  }
+  // Payroll: ADP runs from the bank feed, grouped by date.
+  const labor = expenses.filter((e) => classify(e.account_name).line === 'labor' || /payroll|salar/i.test(e.account_name));
+  const runs = {};
+  for (const e of labor) if (/\bADP\b/i.test(e.description || '')) runs[e.date] = (runs[e.date] || 0) + e.amount;
+  for (const e of labor) {
+    if (isFeed(e) || out.has(e.id)) continue;
+    const run = Object.entries(runs).find(([d, amt]) => days(d, e.date) <= 3 && e.amount >= amt * 0.5);
+    if (run) out.set(e.id, `Payroll entered by hand; the ADP run of ${run[0]} is already in from the bank`);
+  }
+  // Same payment twice.
+  const line = (e) => { const c = classify(e.account_name); return c.group || c.line; };
+  const manual = expenses.filter((e) => !isFeed(e) && !out.has(e.id));
+  const used = new Set();
+  for (const f of expenses) {
+    if (!isFeed(f) || out.has(f.id) || f.amount < 20) continue;
+    const m = manual.find((x) => !used.has(x.id) && x.id !== f.id && Math.abs(x.amount - f.amount) < 0.005 && days(x.date, f.date) <= 3 && line(x) === line(f));
+    if (m) { used.add(m.id); out.set(f.id, 'Same payment also entered by hand'); }
+  }
+  return out;
+}
+
 const monthEnd = (m) => {
   const [y, mo] = m.split('-').map(Number);
   return `${m.slice(0, 8)}${String(new Date(Date.UTC(y, mo, 0)).getUTCDate()).padStart(2, '0')}`;
@@ -71,6 +126,7 @@ const monthEnd = (m) => {
  */
 function buildPnl(model, today, months = 12) {
   const out = [];
+  const dupes = duplicates(model.allExpenses, (model.purchaseorders || []).map((p) => p.vendor_name));
   let m = addMonths(`${today.slice(0, 7)}-01`, -(months - 1));
   for (let i = 0; i < months; i++, m = addMonths(m, 1)) {
     const end = monthEnd(m);
@@ -85,12 +141,15 @@ function buildPnl(model, today, months = 12) {
     const groups = {}; const accounts = {}; const excluded = {};
     for (const e of model.allExpenses) {
       if (e.date < m || e.date > end) continue;
-      const c = classify(e.account_name);
+      const dup = dupes.get(String(e.id).split(':')[0]) || dupes.get(e.id);
+      const c = dup ? { line: 'excluded', reason: dup } : classify(e.account_name);
       if (c.line === 'shipping') shipping += e.amount;
       else if (c.line === 'labor') labor += e.amount;
       else if (c.line === 'excluded') {
-        const x = (excluded[e.account_name] = excluded[e.account_name] || { account: e.account_name, reason: c.reason, amount: 0 });
-        x.amount += e.amount;
+        const k = `${e.account_name}|${c.reason}`;
+        const x = (excluded[k] = excluded[k] || { account: e.account_name, reason: c.reason, amount: 0, count: 0, entries: [] });
+        x.amount += e.amount; x.count++;
+        x.entries.push({ date: e.date, amount: r2(e.amount), description: e.description || '', vendor: e.vendor_name || '' });
         continue;
       } else groups[c.group] = (groups[c.group] || 0) + e.amount;
       const a = (accounts[e.account_name] = accounts[e.account_name] || { account: e.account_name, line: c.line, group: c.group || null, amount: 0, count: 0, entries: [] });
@@ -123,4 +182,4 @@ function buildPnl(model, today, months = 12) {
   return { months: out, groups: GROUPS.map(([g]) => g) };
 }
 
-module.exports = { buildPnl, classify, GROUPS };
+module.exports = { buildPnl, classify, duplicates, vendorKey, GROUPS };

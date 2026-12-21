@@ -703,8 +703,16 @@ async function renderPnl() {
   table($('#pnl-excluded'), 'pnl-ex', [
     { key: 'account', label: 'Zoho account', cls: 'name' },
     { key: 'reason', label: 'Why it\'s left out', render: (r) => `<span class="muted">${esc(r.reason)}</span>` },
+    { key: 'count', label: 'Entries', num: true },
     { key: 'amount', label: 'Amount', num: true, render: (r) => money2(r.amount) },
-  ], cur.excluded, { empty: 'Nothing left out this month.' });
+  ], cur.excluded, { empty: 'Nothing left out this month.', onRow: (r) => {
+    openDrawer(`<h2>Not counted · ${esc(r.account)}</h2><div class="muted" style="margin-bottom:16px">${esc(cur.label)} · ${money2(r.amount)} · ${esc(r.reason)}</div><div class="card"><div class="table-wrap" id="pnl-ex-entries"></div></div>`);
+    table($('#pnl-ex-entries'), 'pnl-ex-entries', [
+      { key: 'date', label: 'Date', render: (x) => `<span class="muted">${fmtDate(x.date)}</span>` },
+      { key: 'description', label: 'Description', render: (x) => `<span class="muted">${esc([x.vendor, x.description].filter(Boolean).join(' · ') || '—')}</span>` },
+      { key: 'amount', label: 'Amount', num: true, render: (x) => money2(x.amount) },
+    ], r.entries || []);
+  } });
 }
 
 /** The Zoho accounts behind one P&L line. */

@@ -55,3 +55,45 @@ test('an expense split across accounts in Zoho counts on each account', () => {
   const dec = buildPnl(m, '2026-12-13', 1).months[0];
   assert.deepStrictEqual(dec.opexGroups.map((g) => [g.group, g.amount]), [['Rent & facilities', 515], ['Bank & payment fees', 7.99]]);
 });
+
+test('duplicates: card payments to PO vendors, hand-entered payroll next to ADP runs, and the same payment twice are left out', () => {
+  const { duplicates, vendorKey } = require('../server/pnl');
+  assert.strictEqual(vendorKey('Zoro'), 'ZORO');
+  assert.strictEqual(vendorKey('American Dawn'), 'AMERICAN DAWN');
+  assert.strictEqual(vendorKey('Box Partners LLC'), 'BOX PARTNERS');
+  assert.strictEqual(vendorKey('ONLINE PURCHASES'), '');
+  const ex = (id, date, account_name, amount, description = '', vendor_name = '') => ({ id, date, account_name, amount, description, vendor_name });
+  const list = [
+    ex('z1', '2026-08-04', 'Cost of Goods Sold', 522.8, 'ZORO TOOLS INC ZORO BUFFALO GROVE IL'),
+    ex('ad', '2026-08-10', 'Cost of Goods Sold', 4684.8, 'AMERICAN DAWN COMPTON CA'),
+    ex('ge', '2026-07-07', 'Cost of Goods Sold', 2386.36, 'GORDON ELECTRIC SUPPKANKAKEE IL'), // no PO with them: a real purchase
+    ex('zo', '2026-08-04', 'Office Supplies', 50, 'ZORO TOOLS INC'), // not a COGS account: kept
+    ex('a1', '2026-11-12', 'Cost of labor - COGS', 3607.3, 'BUSINESS TO BUSINESS ACH ADP EEPAY/GARN'),
+    ex('a2', '2026-11-12', 'Cost of labor - COGS', 996.91, 'BUSINESS TO BUSINESS ACH ADP Tax'),
+    ex('m1', '2026-11-13', 'Cost of labor - COGS', 4625.33, 'Cost of labor - Payroll'),
+    ex('c1', '2026-11-17', 'Cost of labor - COGS', 483.75, 'Commission Payments'), // not near a run: kept
+    ex('c2', '2026-11-12', 'Cost of labor - COGS', 549.5, 'mary ann commission'), // small next to the run: kept
+    ex('u1', '2026-07-27', 'Shipping & postage', 553.57, ''),
+    ex('u2', '2026-07-28', 'Shipping & postage', 553.57, 'RECURRING PAYMENT AUTHORIZED ON 07/27 UPS'),
+    ex('z2', '2026-09-29', 'Cost of labor - COGS', 50, 'ZELLE TO IAN ON 09/29'),
+    ex('b2', '2026-09-24', 'Employee benefits', 50, 'Amazon'), // same amount, different line: both kept
+  ];
+  const d = duplicates(list, ['Zoro', 'American Dawn', 'ONLINE PURCHASES']);
+  assert.deepStrictEqual([...d.keys()].sort(), ['ad', 'm1', 'u2', 'z1']);
+});
+
+test('P&L leaves duplicates out and lists them under not counted', () => {
+  const model = {
+    invoices: [{ date: '2026-08-05', sales: 10000, cost: 6000 }],
+    purchaseorders: [{ vendor_name: 'Zoro' }],
+    allExpenses: [
+      { id: 'z', date: '2026-08-04', account_name: 'Cost of Goods Sold', amount: 500, description: 'ZORO TOOLS INC', vendor_name: '' },
+      { id: 'k', date: '2026-08-04', account_name: 'Cost of Goods Sold', amount: 200, description: 'KL JACK AND CO', vendor_name: '' },
+    ],
+  };
+  const aug = buildPnl(model, '2026-08-31', 1).months[0];
+  assert.strictEqual(aug.opex, 200);
+  assert.strictEqual(aug.netProfit, 3800);
+  assert.strictEqual(aug.excluded[0].amount, 500);
+  assert.match(aug.excluded[0].reason, /PO vendor/);
+});
