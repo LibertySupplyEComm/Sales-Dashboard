@@ -78,14 +78,19 @@ test('duplicates: card payments to PO vendors, hand-entered payroll next to ADP 
     ex('z2', '2026-09-29', 'Cost of labor - COGS', 50, 'ZELLE TO IAN ON 09/29'),
     ex('b2', '2026-09-24', 'Employee benefits', 50, 'Amazon'), // same amount, different line: both kept
   ];
-  const d = duplicates(list, ['Zoro', 'American Dawn', 'ONLINE PURCHASES']);
+  list.push(ex('zj', '2026-07-14', 'Cost of Goods Sold', 4009.16, 'Re-entered', 'Zoro')); // no Zoro PO near it: a real purchase
+  const d = duplicates(list, [
+    { vendor_name: 'Zoro', date: '2026-08-14', total: 527.2 },
+    { vendor_name: 'American Dawn', date: '2026-08-06', total: 4683.8 },
+    { vendor_name: 'ONLINE PURCHASES', date: '2026-08-06', total: 2386.36 },
+  ]);
   assert.deepStrictEqual([...d.keys()].sort(), ['ad', 'm1', 'u2', 'z1']);
 });
 
 test('P&L leaves duplicates out and lists them under not counted', () => {
   const model = {
     invoices: [{ date: '2026-08-05', sales: 10000, cost: 6000 }],
-    purchaseorders: [{ vendor_name: 'Zoro' }],
+    purchaseorders: [{ vendor_name: 'Zoro', date: '2026-08-02', total: 500 }],
     allExpenses: [
       { id: 'z', date: '2026-08-04', account_name: 'Cost of Goods Sold', amount: 500, description: 'ZORO TOOLS INC', vendor_name: '' },
       { id: 'k', date: '2026-08-04', account_name: 'Cost of Goods Sold', amount: 200, description: 'KL JACK AND CO', vendor_name: '' },
@@ -95,5 +100,5 @@ test('P&L leaves duplicates out and lists them under not counted', () => {
   assert.strictEqual(aug.opex, 200);
   assert.strictEqual(aug.netProfit, 3800);
   assert.strictEqual(aug.excluded[0].amount, 500);
-  assert.match(aug.excluded[0].reason, /PO vendor/);
+  assert.match(aug.excluded[0].reason, /PO/);
 });

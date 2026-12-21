@@ -75,23 +75,31 @@ function vendorKey(name) {
 
 /**
  * Expenses that would count a cost twice:
- *  - a card / bank payment to a PO vendor booked to a Zoho Cost of Goods Sold account: that
- *    purchase is already product cost through its PO;
+ *  - a card / bank payment booked to a Zoho Cost of Goods Sold account that matches a PO (same
+ *    vendor, about the same amount, within 45 days): that purchase is already product cost;
  *  - a hand-entered payroll total within 3 days of an ADP payroll run that's also in Zoho from
  *    the bank feed;
  *  - the same payment entered twice: once by hand, once from the bank feed (same amount to the
  *    cent, within 3 days, same P&L line).
  * Returns Map(expense id -> reason).
  */
-function duplicates(expenses, poVendorNames = []) {
+function duplicates(expenses, pos = []) {
   const out = new Map();
-  const keys = [...new Set(poVendorNames.map(vendorKey).filter((k) => k.length >= 4))];
-  const hasVendor = (e) => {
+  // POs by vendor key; a card payment matches a PO from that vendor for about the same amount
+  // (±3%, freight/tax rounding) within 45 days.
+  const poList = pos.map((p) => (typeof p === 'string' ? { vendor_name: p } : p))
+    .map((p) => ({ k: vendorKey(p.vendor_name), date: p.date, total: Number(p.total) || 0 }))
+    .filter((p) => p.k.length >= 4 && p.date && p.total > 0);
+  const usedPO = new Set();
+  const poFor = (e) => {
     const t = ` ${words(`${e.vendor_name} ${e.description}`)} `;
-    return keys.some((k) => t.includes(` ${k}`));
+    return poList.findIndex((p, i) => !usedPO.has(i) && t.includes(` ${p.k}`) && days(p.date, e.date) <= 45
+      && Math.abs(p.total - e.amount) <= Math.max(2, e.amount * 0.03));
   };
   for (const e of expenses) {
-    if (ZOHO_COGS.has(key(e.account_name)) && hasVendor(e)) out.set(e.id, 'Paid to a PO vendor: already counted as product cost on the PO');
+    if (!ZOHO_COGS.has(key(e.account_name))) continue;
+    const i = poFor(e);
+    if (i >= 0) { usedPO.add(i); out.set(e.id, 'Paid for a PO: already counted as product cost'); }
   }
   // Payroll: ADP runs from the bank feed, grouped by date.
   const labor = expenses.filter((e) => classify(e.account_name).line === 'labor' || /payroll|salar/i.test(e.account_name));
@@ -126,7 +134,7 @@ const monthEnd = (m) => {
  */
 function buildPnl(model, today, months = 12) {
   const out = [];
-  const dupes = duplicates(model.allExpenses, (model.purchaseorders || []).map((p) => p.vendor_name));
+  const dupes = duplicates(model.allExpenses, model.purchaseorders || []);
   let m = addMonths(`${today.slice(0, 7)}-01`, -(months - 1));
   for (let i = 0; i < months; i++, m = addMonths(m, 1)) {
     const end = monthEnd(m);
