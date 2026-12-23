@@ -92,7 +92,7 @@ Dom / sales team ──► https://your-site.netlify.app ──► reads the sav
 * The **website is always on** (Netlify serves it; nothing to keep awake).
 * **Zoho data refreshes every morning at about 6 AM Eastern.** The top-right pill shows "Zoho data as of today 6:04 AM". Admins can click the pill to update from Zoho now; it takes a couple of minutes.
 * Everything lives in Netlify: the site, the logins, the Zoho keys and the data. There are no GitHub secrets or jobs.
-* Netlify's free plan allows business use. (Vercel's free plan doesn't, which is why this uses Netlify.) The free plan has 300 credits a month and each deploy costs 15, so the daily update runs in a background function and never deploys. Only pushing code changes deploys.
+* Netlify's free plan allows business use. (Vercel's free plan doesn't, which is why this uses Netlify.) The free plan has 300 credits a month and each deploy costs 15, so the daily update runs in a background function and never deploys. Only pushing code changes deploys. The site is now on Netlify Pro; deploys still use credits, so batch code changes into one push.
 * The Zoho keys are Netlify environment variables, and the data is in Netlify's private storage. **Nothing sensitive is ever committed to the repo.** Even so, making the repo **private** is recommended.
 
 ### Netlify settings
