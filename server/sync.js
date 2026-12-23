@@ -139,6 +139,9 @@ function poLines(p) {
     desc: [l.name, l.description].filter(Boolean).join(' '),
     qty: num(l.quantity) - num(l.quantity_cancelled),
     rate: num(l.bcy_rate ?? l.rate),
+    // A stocked product (Zoho inventory item / Inventory Asset account): whatever this order
+    // doesn't take goes on the shelf.
+    stock: l.item_type === 'inventory' || /inventory asset/i.test(l.account_name || ''),
   }));
 }
 
@@ -395,7 +398,8 @@ class Syncer {
     for (const id of Object.keys(d.poDetails)) if (!d.purchaseorders[id]) delete d.poDetails[id];
     const sos = new Set(linked.flatMap((p) => p.so_numbers));
     const newest = (a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0);
-    const pos = linked.filter((p) => !d.poDetails[p.id] || d.poDetails[p.id].modified !== p.modified).sort(newest);
+    // Re-read when the PO changed, or it was read before lines carried the stock flag (v2).
+    const pos = linked.filter((p) => !d.poDetails[p.id] || d.poDetails[p.id].modified !== p.modified || d.poDetails[p.id].v !== 2).sort(newest);
     const invs = Object.values(d.invoices)
       .filter((i) => i.status !== 'void' && !Array.isArray(i.lines) && (i.salesorders || []).some((x) => sos.has(x.number)))
       .sort(newest);
@@ -409,7 +413,7 @@ class Syncer {
       try {
         if (j.po) {
           const body = await zoho.get(`/purchaseorders/${j.po.id}`);
-          d.poDetails[j.po.id] = { modified: j.po.modified, lines: poLines(body.purchaseorder || body.purchase_order || {}) };
+          d.poDetails[j.po.id] = { v: 2, modified: j.po.modified, lines: poLines(body.purchaseorder || body.purchase_order || {}) };
         } else {
           const body = await zoho.get(`/invoices/${j.inv.id}`);
           d.invoices[j.inv.id] = normalizeInvoice(body.invoice);

@@ -444,3 +444,32 @@ test("a stock item billed on an order with a PO gets its last paid cost; the ord
   assert.strictEqual(i.cost, 800 + 2 * 130.3);
   assert.deepStrictEqual(i.po_numbers.sort(), ['PO-5', 'PO-OLD']);
 });
+
+test("Miller's Launch: a stock order on the customer's PO only charges the product that invoice sold", () => {
+  // PO-01020 (United Abrasives, STOCK ORDER / SO-00826): 11 products, $4,229.80. INV-000786 sold
+  // only 50 × UA20172 @ $8.67 from it; the rest went on the shelf. Other POs on the order are its own.
+  const S = (item_id, qty, rate) => ({ ...L(item_id, qty, rate), stock: true });
+  const others = [S('22053', 150, 2.95), S('22047', 200, 2.7), S('22071', 150, 2.46), S('22072', 50, 2.63), S('20030', 50, 8.04),
+    S('23106', 50, 2.36), S('20170', 150, 4.7), S('23318', 100, 3.28), S('78146', 40, 16.05), S('23455', 10, 11.83)];
+  const s = store({
+    salesorders: { a: { ...so('SO-826', 2146.82), id: 'a', status: 'invoiced' } },
+    purchaseorders: {
+      ua: { id: 'ua', number: 'PO-1020', date: '2026-12-16', status: 'open', vendor_name: 'United Abrasives', reference_number: 'STOCK ORDER / SO-00826', so_numbers: ['SO-826'], total: 4229.8 },
+      ua2: { id: 'ua2', number: 'PO-1027', date: '2026-12-17', status: 'open', vendor_name: 'United Abrasives', so_numbers: ['SO-826'], total: 271.32 },
+      z: { id: 'z', number: 'PO-1018', date: '2026-12-16', status: 'open', vendor_name: 'Zoro', so_numbers: ['SO-826'], total: 584.05 },
+    },
+    poDetails: {
+      ua: { lines: [...others, S('20172', 50, 8.67)] },
+      ua2: { lines: [L('20162', 30, 8.43), { item_id: '', desc: 'Freight', qty: 1, rate: 18.42 }] },
+      z: { lines: [L('glL', 3, 89.88), L('glXL', 3, 89.88), L('kn', 3, 14.59), { item_id: '', desc: 'Shipping', qty: 1, rate: 1.0 }] },
+    },
+    invoices: {
+      m: inv({ id: 'm', number: 'INV-786', date: '2026-12-22', customer_id: 'ml', customer_name: "Miller's Launch", sales: 2146.82, salesorders: [{ number: 'SO-826', sub_total: 2146.82 }],
+        lines: [L('glL', 3, 126.72), L('glXL', 3, 126.72), L('kn', 3, 12.87), L('20172', 50, 17.34), L('20162', 30, 12.05)] }),
+    },
+  });
+  const i = metrics.buildModel(s).invoices[0];
+  // 50 × 8.67 + 30 × 8.43 + 18.42 freight + 6 × 89.88 + 3 × 14.59 + 1.00 shipping
+  assert.strictEqual(i.cost, 433.5 + 252.9 + 18.42 + 539.28 + 43.77 + 1);
+  assert.ok(i.gp > 0);
+});

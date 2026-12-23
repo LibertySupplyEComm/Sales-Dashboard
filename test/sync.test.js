@@ -132,7 +132,7 @@ test("reads line detail of POs tied to sales orders, re-reads only changed ones,
   } } : baseGet(p));
   const s = new Store();
   await new Syncer(z, s).sync();
-  assert.deepStrictEqual(s.data.poDetails.p1.lines, [{ item_id: '77', desc: 'Widget', qty: 8, rate: 7.15 }]);
+  assert.deepStrictEqual(s.data.poDetails.p1.lines, [{ item_id: '77', desc: 'Widget', qty: 8, rate: 7.15, stock: false }]);
   assert.ok(!s.data.poDetails.p2); // stock PO, no sales order: not needed
   const calls = z.calls.filter((c) => c === '/purchaseorders/p1').length;
   await new Syncer(z, s).sync();

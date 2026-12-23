@@ -10,7 +10,9 @@
  *  - Stock bought on a customer's order (PO for 60 rolls, invoice for 15): only the 15 count
  *    on the invoice. The other 45 are stock; they're costed at the PO's rate when they sell.
  *    While the order still has items to invoice, unbilled PO quantity simply waits.
- *  - PO lines that match nothing the order invoiced (renamed items, freight, fees) are spread
+ *  - PO lines for stocked products (Zoho inventory items, or any line on a PO marked "STOCK
+ *    ORDER") that the order didn't invoice went on the shelf: they're costed when they sell.
+ *  - Other PO lines that match nothing the order invoiced (renamed items, freight, fees) are spread
  *    over the order's invoices by invoiced value once the order is fully billed, as before.
  *    Freight, tax and adjustments on the PO (total minus its lines) are spread the same way.
  *  - Labor and services are never split by quantity: they're spread like freight.
@@ -91,6 +93,7 @@ function matchPOLines(purchaseorders, poDetails, invsBySO, fullyBilled) {
 
     lineLevel.add(po.id);
     const allBilled = po.so_numbers.every(fullyBilled);
+    const stockPO = /\bstock\b/i.test(po.reference_number || '');
     let lineSum = 0; let pool = 0;
     for (const pl of det.lines) {
       const amount = pl.qty * pl.rate;
@@ -114,9 +117,11 @@ function matchPOLines(purchaseorders, poDetails, invsBySO, fullyBilled) {
         });
       }
       if (!matched) {
-        // Nothing on the order's invoices is this product. Once the order is fully billed,
-        // spread it (it was bought for this order under another name); until then it waits.
-        if (allBilled) { pool += amount; pooledLines.add(`${po.id}|${lineId(pl)}`); po.so_numbers.forEach((n) => itemPool.add(n)); }
+        // Nothing on the order's invoices is this product. A stocked product (or any line on a
+        // PO marked as a stock order) went on the shelf: costed when it sells. Anything else,
+        // once the order is fully billed, was bought for this order under another name: spread
+        // it over the order's invoices. Until then it waits.
+        if (allBilled && !(pl.stock || stockPO)) { pool += amount; pooledLines.add(`${po.id}|${lineId(pl)}`); po.so_numbers.forEach((n) => itemPool.add(n)); }
       }
       // remaining > 0: stock (order fully billed) or still to ship. Not this order's cost now.
     }
