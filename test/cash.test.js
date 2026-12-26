@@ -63,3 +63,42 @@ test('no bank data yet: empty months, no crash', () => {
   assert.strictEqual(c.months[2].cashIn, 0);
   assert.strictEqual(c.months[2].endBalance, null);
 });
+
+test('a card with only uncategorized feed lines: purchases still count as money out', () => {
+  const bank = {
+    accounts: [
+      { id: 'chk', name: 'Checking', type: 'bank', bank_balance: 1000 },
+      { id: 'amex', name: 'Amex', type: 'credit_card', bank_balance: 300 },
+    ],
+    txns: Object.fromEntries([
+      tx('p', 'chk', '2026-11-20', 250, 'credit', '', { status: 'uncategorized', description: 'AMEX EPAYMENT ACH PMT' }),
+      tx('q', 'amex', '2026-11-03', 120, 'debit', '', { status: 'uncategorized', payee: 'UPS' }),
+      tx('r', 'amex', '2026-11-05', 80, 'debit', '', { status: 'uncategorized', payee: 'SHELL OIL' }),
+      tx('s', 'amex', '2026-11-21', 250, 'credit', '', { status: 'uncategorized', description: 'PAYMENT RECEIVED - THANK YOU' }),
+    ].map((t) => [t.id, t])),
+  };
+  const nov = buildCash(bank, null, '2026-11-30', 1).months[0];
+  assert.strictEqual(nov.cardSpend, 200);
+  assert.strictEqual(nov.cardCredits, 250);
+});
+
+test('free cash flow: operations minus equipment; loans and line of credit are financing', () => {
+  const bank = {
+    accounts: [{ id: 'chk', name: 'Checking', type: 'bank', bank_balance: 50000 }],
+    txns: Object.fromEntries([
+      tx('a', 'chk', '2026-11-03', 20000, 'debit', '', { status: 'uncategorized', description: 'ACME CORP PAYMENTS' }),
+      tx('b', 'chk', '2026-11-04', 10000, 'debit', '', { status: 'uncategorized', description: 'ONLINE TRANSFER FROM BUSINESSLINE LINE OF CREDIT' }),
+      tx('c', 'chk', '2026-11-05', 8000, 'credit', '', { status: 'uncategorized', description: 'WF Direct Pay-Payment- bill payments' }),
+      tx('d', 'chk', '2026-11-06', 3000, 'credit', 'expense', { offset: 'Payroll Expenses' }),
+      tx('e', 'chk', '2026-11-07', 2500, 'credit', 'expense', { offset: 'Equipment' }),
+      tx('f', 'chk', '2026-11-20', 4000, 'credit', '', { status: 'uncategorized', description: 'ONLINE TRANSFER TO BUSINESSLINE LINE OF CREDIT' }),
+    ].map((t) => [t.id, t])),
+  };
+  const m = buildCash(bank, null, '2026-11-30', 1).months[0];
+  assert.strictEqual(m.net, 12500);
+  assert.strictEqual(m.operatingCash, 9000); // 20,000 in − 8,000 bills − 3,000 payroll
+  assert.strictEqual(m.capex, 2500);
+  assert.strictEqual(m.freeCash, 6500);
+  assert.strictEqual(m.financing, 6000); // drew 10,000, paid back 4,000
+  assert.strictEqual(m.freeCash + m.financing, m.net);
+});

@@ -26,16 +26,30 @@ const IN_TYPES = new Set(['customer_payment', 'deposit', 'sales_without_invoices
 const OUT_TYPES = new Set(['vendor_payment', 'expense', 'owner_drawings', 'card_payment', 'creditnote_refund', 'customer_payment_refund', 'payroll', 'salary']);
 
 const IN_GROUPS = ['Customer payments', 'Transfers in', 'Loans & owner money in', 'Refunds & other money in'];
-const OUT_GROUPS = ['Suppliers & vendors', 'Credit card payments', 'Payroll', 'Taxes', 'Rent & facilities', 'Vehicles & travel', 'Phone, internet & software', 'Insurance', 'Professional services', 'Bank & payment fees', 'Shipping & postage', 'Loans & owner draws', 'Transfers out', 'Other spending'];
+const OUT_GROUPS = ['Suppliers & vendors', 'Credit card payments', 'Payroll', 'Cash withdrawals', 'Taxes', 'Rent & facilities', 'Vehicles & travel', 'Phone, internet & software', 'Insurance', 'Professional services', 'Bank & payment fees', 'Shipping & postage', 'Checks', 'Returned deposits', 'Equipment & assets', 'Loans & owner draws', 'Transfers out', 'Other spending'];
+// Free cash flow: money from running the business, after equipment. Loans, owner money and
+// moves between the business's own accounts are financing, not cash the business made.
+const FINANCING_IN = new Set(['Transfers in', 'Loans & owner money in']);
+const FINANCING_OUT = new Set(['Loans & owner draws', 'Transfers out']);
 
 const has = (re, ...s) => re.test(s.filter(Boolean).join(' '));
 const CARD_RE = /\b(amex|american express|capital one|card ?(pmt|payment|services)|epay(ment)?|discover|chase card|barclay|citi card)\b/i;
-const PAYROLL_RE = /\b(payroll|gusto|adp|paychex|zoho payroll|wages?|salar(y|ies)|net ?pay)\b/i;
-const TAX_RE = /\b(irs|usataxpymt|eftps|tax(es)?|treas(ury)?|state of n\.?j|nj (div|dept)|division of taxation|comptroller)\b/i;
+const PAYROLL_RE = /\b(payroll|gusto|adp|paychex|zoho payroll|wages?|salar(y|ies)|net ?pay|zelle to)\b/i;
+const TAX_RE = /\b(irs|usataxpymt|eftps|txp|tax(es)?|treas(ury)?|state of n\.?j|state of new jersey|nj (div|dept)|division of taxation|comptroller)\b/i;
 const XFER_RE = /\b(transfer|xfer|tfr|online banking transfer|zelle to self)\b/i;
-const LOAN_RE = /\b(loan|sba|lending|capital advance|line of credit|loc pmt|owner|draw|distribution|contribution)\b/i;
-const CUST_RE = /\b(zoho ?pay|stripe|square|paypal|shopify|amazon pay(ments)?|deposit|remote dep|mobile dep|lockbox|ach credit|wire (in|from)|incoming wire|zelle from|check dep)\b/i;
-const FEE_RE = /\b(fee|service charge|monthly maintenance|overdraft|interest charge)\b/i;
+const LOAN_RE = /\b(loan|sba|lending|capital advance|headway ?capital|ally paymt|line of credit|line of cred|loc pmt|owner|draw|distribution|contribution)\b/i;
+const CUST_RE = /\b(zoho ?pay|stripe|square|paypal|shopify|amazon pay(ments)?|deposit|remote dep|mobile dep|lockbox|ach credit|wire (in|from)|incoming wire|zelle from|check dep|instant pmt|payments?|corp pay)\b/i;
+const FEE_RE = /\b(fee|service charge|monthly maintenance|monthly base|overdraft|interest charge|direct pay (nonwf|wf business|individual)|nonwf bus)\b/i;
+const CASH_RE = /\b(atm withdrawal|withdrawal made in a branch|cash e?withdrawal|non wf atm)\b/i;
+const RETURN_RE = /\b(deposited item retn|returned item|mobile deposit adjustment|deposit adjustment|chargeback)\b/i;
+const BILLPAY_RE = /\b(wf direct pay-payment|direct pay-payment|bill ?pay(ment)?s?)\b/i;
+const SHIP_RE = /\b(ups|usps|fedex|stamps\.com|shipstation|pirate ?ship)\b/i;
+const PHONE_RE = /\b(verizon|comcast|optimum|at&t|t-mobile|google|microsoft|adobe|zoho|intuit|godaddy|netlify)\b/i;
+const FACILITY_RE = /\b(associa|rent|landlord|firstenergy|jcp&l|pseg|elizabethtown gas|water co)\b/i;
+const INSURANCE_RE = /\b(insurance|drive nj|njm|geico|progressive|hartford)\b/i;
+const PRO_RE = /\b(upwork|cpa|accounting|attorney|law office|legal)\b/i;
+const CHECK_RE = /^\s*check\b/i;
+const SUPPLY_RE = /\b(ebay|uline|welding|yarde|grainger|zoro|mcmaster|home depot|lowe'?s|amazon)\b/i;
 
 /** Which debit_or_credit value means money in, for one account (learned from its typed lines). */
 function inSide(txns, isCard = false) {
@@ -46,6 +60,32 @@ function inSide(txns, isCard = false) {
     else if (OUT_TYPES.has(t.type)) votes[t.dc === 'debit' ? 'credit' : 'debit']++;
   }
   return votes.credit > votes.debit ? 'credit' : 'debit'; // Zoho books deposits to a bank as debits
+}
+
+/**
+ * Money-in side for one account. Lines categorized in Zoho vote by their type. With none (a card
+ * whose lines are all uncategorized), a card payment seen in checking marks the card's "payment
+ * received" side, and failing that most card lines are purchases (money out).
+ */
+function sideFor(acct, byAcct, cashAccts) {
+  const txns = (byAcct[acct.id] || []).filter((t) => t.dc === 'debit' || t.dc === 'credit');
+  const isCard = acct.type === 'credit_card';
+  const votes = { debit: 0, credit: 0 };
+  for (const t of txns) {
+    if (IN_TYPES.has(t.type) || (isCard && t.type === 'card_payment')) votes[t.dc]++;
+    else if (OUT_TYPES.has(t.type)) votes[t.dc === 'debit' ? 'credit' : 'debit']++;
+  }
+  if (votes.debit !== votes.credit) return votes.credit > votes.debit ? 'credit' : 'debit';
+  if (isCard) {
+    const pays = cashAccts.flatMap((a) => byAcct[a.id] || []).filter((t) => t.type === 'card_payment' || has(CARD_RE, `${t.payee} ${t.description}`));
+    const m = { debit: 0, credit: 0 };
+    for (const t of txns) if (pays.some((p) => Math.abs(p.amount - t.amount) < 0.005 && Math.abs(Date.parse(p.date) - Date.parse(t.date)) <= 6 * 864e5)) m[t.dc]++;
+    if (m.debit !== m.credit) return m.debit > m.credit ? 'debit' : 'credit';
+    const n = { debit: 0, credit: 0 };
+    for (const t of txns) n[t.dc]++;
+    return n.debit > n.credit ? 'credit' : 'debit'; // the busier side is purchases
+  }
+  return inSide(txns, false);
 }
 
 /** Signed amount: + money into the account, − money out. */
@@ -60,8 +100,8 @@ function groupOf(t, dir, vendors) {
   const text = `${t.payee || ''} ${t.description || ''} ${t.offset || ''}`;
   if (dir > 0) {
     if (['customer_payment', 'sales_without_invoices', 'retainer_payment'].includes(t.type) || t.customer) return 'Customer payments';
-    if (t.type === 'transfer_fund' || has(XFER_RE, text)) return 'Transfers in';
     if (t.type === 'owner_contribution' || has(LOAN_RE, text)) return 'Loans & owner money in';
+    if (t.type === 'transfer_fund' || has(XFER_RE, text)) return 'Transfers in';
     if (t.type === 'deposit' && !t.offset) return 'Customer payments';
     if (has(CUST_RE, text)) return 'Customer payments';
     if (t.status === 'uncategorized') return 'Customer payments'; // unmatched deposits: almost always customers
@@ -69,9 +109,13 @@ function groupOf(t, dir, vendors) {
   }
   if (t.type === 'card_payment' || has(CARD_RE, text)) return 'Credit card payments';
   if (t.type === 'vendor_payment') return 'Suppliers & vendors';
+  if (has(RETURN_RE, text)) return 'Returned deposits';
+  if (has(FEE_RE, text)) return 'Bank & payment fees';
+  if (has(LOAN_RE, text)) return 'Loans & owner draws';
+  if (t.type === 'owner_drawings') return 'Loans & owner draws';
   if (has(PAYROLL_RE, text)) return 'Payroll';
   if (has(TAX_RE, text)) return 'Taxes';
-  if (t.type === 'owner_drawings' || has(LOAN_RE, text)) return 'Loans & owner draws';
+  if (has(CASH_RE, text)) return 'Cash withdrawals';
   if (t.type === 'transfer_fund' || has(XFER_RE, text)) return 'Transfers out';
   if (t.offset) {
     const c = classify(t.offset);
@@ -81,9 +125,16 @@ function groupOf(t, dir, vendors) {
     if (OUT_GROUPS.includes(c.group)) return c.group;
     if (c.group === 'Other' && /cost of goods|purchases|inventory/i.test(t.offset)) return 'Suppliers & vendors';
   }
+  if (has(SHIP_RE, text)) return 'Shipping & postage';
+  if (has(BILLPAY_RE, text)) return 'Suppliers & vendors'; // Wells Fargo bill pay: vendor bills
+  if (has(SUPPLY_RE, text)) return 'Suppliers & vendors';
+  if (has(INSURANCE_RE, text)) return 'Insurance';
+  if (has(FACILITY_RE, text)) return 'Rent & facilities';
+  if (has(PHONE_RE, text)) return 'Phone, internet & software';
+  if (has(PRO_RE, text)) return 'Professional services';
   const low = text.toLowerCase();
   if (vendors.some((v) => v.length >= 4 && low.includes(v))) return 'Suppliers & vendors';
-  if (has(FEE_RE, text)) return 'Bank & payment fees';
+  if (CHECK_RE.test(t.description || '') || CHECK_RE.test(t.payee || '')) return 'Checks';
   return 'Other spending';
 }
 
@@ -106,6 +157,16 @@ function cardGroupOf(t, vendors) {
   return 'Not categorized in Zoho';
 }
 
+/** Operating cash flow, equipment, free cash flow and financing for one month. */
+function freeCash(ins, outs, cards) {
+  const tot = (rows) => rows.reduce((a, t) => a + Math.abs(t.signed), 0);
+  const finIn = tot(ins.filter((t) => FINANCING_IN.has(t.group)));
+  const finOut = tot(outs.filter((t) => FINANCING_OUT.has(t.group)));
+  const capex = tot(outs.filter((t) => t.group === 'Equipment & assets')) + tot(cards.filter((t) => t.group === 'Equipment & assets'));
+  const free = tot(ins) - finIn - (tot(outs) - finOut);
+  return { operatingCash: r2(free + capex), capex: r2(capex), freeCash: r2(free), financing: r2(finIn - finOut) };
+}
+
 /**
  * @param bank   data.bank: { accounts: [{ id, name, type, bank_balance }], txns: { [id]: txn } }
  * @param pnl    buildPnl() output for the same months (to compare cash with profit)
@@ -121,7 +182,7 @@ function buildCash(bank, pnl, today, months = 12, vendorNames = []) {
   const cardAccts = accounts.filter((a) => a.type === 'credit_card');
   const byAcct = {};
   for (const t of all) (byAcct[t.account_id] = byAcct[t.account_id] || []).push(t);
-  const side = Object.fromEntries(accounts.map((a) => [a.id, inSide(byAcct[a.id] || [], a.type === 'credit_card')]));
+  const side = Object.fromEntries(accounts.map((a) => [a.id, sideFor(a, byAcct, cashAccts)]));
 
   const cashTx = cashAccts.flatMap((a) => (byAcct[a.id] || []).filter(counted).map((t) => {
     const amt = signed(t, side[a.id], false);
@@ -160,6 +221,7 @@ function buildCash(bank, pnl, today, months = 12, vendorNames = []) {
       cashIn: r2(sum(ins)),
       cashOut: r2(-sum(outs)),
       net: r2(sum(tx)),
+      ...freeCash(ins, outs, cards),
       endBalance: hasBalance ? r2(balanceNow - later) : null,
       inGroups: groups(IN_GROUPS, ins, true),
       outGroups: groups(OUT_GROUPS, outs, true),
@@ -170,6 +232,7 @@ function buildCash(bank, pnl, today, months = 12, vendorNames = []) {
         const r = cards.filter((t) => t.group === g);
         return { group: g, amount: r2(-sum(r)), count: r.length };
       }).sort((a, b) => b.amount - a.amount),
+      cardCredits: r2(sum(cardTx.filter((t) => t.date >= m && t.date <= end && t.signed > 0))),
       cardLines: cards.map((t) => ({ date: t.date, account: t.account, group: t.group, amount: r2(-t.signed), payee: t.payee || '', description: t.description || '' })),
       // The accrual P&L for the same month, to compare.
       revenue: p ? p.revenue : null,
@@ -186,4 +249,4 @@ function buildCash(bank, pnl, today, months = 12, vendorNames = []) {
   };
 }
 
-module.exports = { buildCash, groupOf, cardGroupOf, inSide, signed, IN_GROUPS, OUT_GROUPS };
+module.exports = { buildCash, groupOf, cardGroupOf, inSide, sideFor, signed, IN_GROUPS, OUT_GROUPS };

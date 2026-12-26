@@ -777,10 +777,12 @@ async function renderCash() {
   const full = months.filter((m) => !m.partial && (m.cashIn || m.cashOut));
   const avg = (f) => (full.length ? full.reduce((a, m) => a + f(m), 0) / full.length : 0);
 
+  $('#cash-kpis').className = 'kpis five';
   $('#cash-kpis').innerHTML = [
     tile({ label: 'Money in', value: money(cur.cashIn), meta: prev ? `${delta(cur.cashIn, prev.cashIn)} <span>vs ${prev.label}</span>` : '', accent: '--series-3', iconName: 'dollar' }),
     tile({ label: 'Money out', value: money(cur.cashOut), meta: prev ? `${delta(cur.cashOut, prev.cashOut, { invert: true })} <span>vs ${prev.label}</span>` : '', accent: '--series-2', iconName: 'receipt' }),
     tile({ label: 'Net cash flow', value: money(cur.net), meta: `<span>${cur.net >= 0 ? 'more came in than went out' : 'more went out than came in'}</span>`, accent: cur.net >= 0 ? '--series-7' : '--series-8', iconName: 'profit' }),
+    tile({ label: 'Free cash flow', value: money(cur.freeCash), meta: `<span>after equipment, before loans &amp; line of credit</span>`, accent: cur.freeCash >= 0 ? '--series-7' : '--series-8', iconName: 'cash' }),
     tile({ label: cur.partial ? 'Bank balance now' : 'Bank balance, month end', value: cur.endBalance === null ? '—' : money(cur.endBalance), meta: prev && prev.endBalance !== null && cur.endBalance !== null ? `${delta(cur.endBalance, prev.endBalance)} <span>vs end of ${prev.label}</span>` : '<span>checking</span>', accent: '--series-1', iconName: 'cash' }),
   ].join('');
 
@@ -803,6 +805,12 @@ async function renderCash() {
     ${here('outGroups', c.outGroups).map((g) => line(esc(g), val('outGroups', g), { indent: true, group: g, sign: -1 })).join('')}
     ${line('Total money out', (m) => m.cashOut, { cls: 'sub-total', sign: -1 })}
     ${line('Net cash flow', (m) => m.net, { cls: 'total grand' })}
+    <tr><td colspan="4" class="muted" style="padding-top:18px;font-size:12px;text-transform:uppercase;letter-spacing:.04em">Free cash flow</td></tr>
+    ${line('Cash from operations', (m) => m.operatingCash || 0, { indent: true })}
+    ${line('Equipment &amp; assets', (m) => -(m.capex || 0), { indent: true })}
+    ${line('Free cash flow', (m) => m.freeCash || 0, { cls: 'sub-total' })}
+    ${line('Loans, line of credit &amp; transfers', (m) => m.financing || 0, { indent: true })}
+    ${line('Net cash flow', (m) => m.net, { cls: 'sub-total' })}
   </tbody></table>
   ${c.unconfirmed.count ? `<p class="muted" style="font-size:12px;margin:10px 4px 0">${c.unconfirmed.count} line${c.unconfirmed.count === 1 ? '' : 's'} (${money(c.unconfirmed.amount)}) entered by hand in Zoho never matched the bank feed, so they aren't counted.</p>` : ''}`;
   $('#cash-table').querySelectorAll('tr[data-group]').forEach((tr) => tr.addEventListener('click', () => openCashGroup(cur, tr.dataset.group)));
